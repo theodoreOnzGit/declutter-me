@@ -14,11 +14,8 @@ enum class VaultProfile(val label: String, val dbFileName: String) {
 }
 
 enum class ThemePreference(val label: String) {
-    LIGHT("Light"),
-    DARK("Dark"),
-    SYSTEM("System"),
-    GRUVBOX_DARK("Gruvbox Dark"),
     GRUVBOX_LIGHT("Gruvbox Light"),
+    GRUVBOX_DARK("Gruvbox Dark"),
 }
 
 enum class Bucket { FAMILY, WORK, PASSION, FRIENDS }
@@ -71,10 +68,16 @@ data class DeskSnapshotModel(
     val totalRawDumps: Int,
 )
 
+data class ToastNotification(
+    val message: String,
+    val undoLabel: String? = null,
+    val onUndo: (() -> Unit)? = null,
+)
+
 /**
  * Backend abstraction:
  * - Android implements this via Rust `dun-blur-core` (Turso + UniFFI).
- * - Web implements this in pure Kotlin (in-memory / localStorage demo engine).
+ * - Web implements this in pure Kotlin (and later `dun-blur-wasm`).
  */
 interface DunBlurBackend {
     fun todayIsoDate(): String
@@ -86,9 +89,11 @@ interface DunBlurBackend {
     fun setEnergy(date: String, energy: EnergyLevel)
     fun acceptBlock(blockId: Long)
     fun vetoBlock(date: String, blockId: Long)
+    fun unvetoBlock(blockId: Long) {}
     fun completeBriefing(date: String)
     fun saveBreadcrumb(itemId: Long, sentence: String)
     fun completeItem(itemId: Long)
+    fun restoreItem(itemId: Long) {}
     fun addQuickItem(
         title: String,
         bucket: Bucket,
@@ -101,16 +106,17 @@ interface DunBlurBackend {
         riskiestBet: String?,
     )
     fun triageDump(dumpId: Long, state: TriageState, bucket: Bucket?, lens: DomainLens?)
+    fun undoTriageDump(dumpId: Long) {}
     fun close() {}
 }
 
 data class UiState(
     val profile: VaultProfile = VaultProfile.WORK,
-    val themePreference: ThemePreference = ThemePreference.LIGHT,
+    val themePreference: ThemePreference = ThemePreference.GRUVBOX_LIGHT,
     val snapshot: DeskSnapshotModel? = null,
     val focusedItem: ItemModel? = null,
     val showBriefing: Boolean = false,
-    val toastMessage: String? = null,
+    val toast: ToastNotification? = null,
     val errorMessage: String? = null,
     val loading: Boolean = true,
 )
@@ -170,21 +176,37 @@ class DeskController(
 
     fun captureRaw(text: String) {
         if (text.isBlank()) return
-        mutate(toast = "Saved to vault") { backend.captureRaw(text) }
+        mutate(toast = ToastNotification("Saved to vault")) { backend.captureRaw(text) }
     }
 
-    fun seedSampleDay() = mutate(toast = "Loaded sample day") { backend.seedSampleDay(today) }
+    fun seedSampleDay() = mutate(toast = ToastNotification("Loaded sample day")) {
+        backend.seedSampleDay(today)
+    }
 
     fun setDayMode(mode: DayMode) = mutate(toast = null) { backend.setDayMode(today, mode) }
 
     fun setEnergy(energy: EnergyLevel) = mutate(toast = null) { backend.setEnergy(today, energy) }
 
-    fun acceptBlock(blockId: Long) = mutate(toast = "Block accepted") { backend.acceptBlock(blockId) }
+    fun acceptBlock(blockId: Long) = mutate(toast = ToastNotification("Added to plan")) {
+        backend.acceptBlock(blockId)
+    }
 
-    fun vetoBlock(blockId: Long) = mutate(toast = "Block vetoed") { backend.vetoBlock(today, blockId) }
+    fun vetoBlock(blockId: Long) = mutate(
+        toast = ToastNotification(
+            message = "Suggestion dismissed",
+            undoLabel = "Undo",
+            onUndo = {
+                mutate(toast = ToastNotification("Suggestion restored")) {
+                    backend.unvetoBlock(blockId)
+                }
+            },
+        ),
+    ) {
+        backend.vetoBlock(today, blockId)
+    }
 
     fun startDay() {
-        mutate(toast = "Day started") { backend.completeBriefing(today) }
+        mutate(toast = ToastNotification("Day started")) { backend.completeBriefing(today) }
         _state.value = _state.value.copy(showBriefing = false)
     }
 
@@ -202,7 +224,20 @@ class DeskController(
 
     fun exitFocusWithBreadcrumb(itemId: Long, sentence: String, markDone: Boolean) {
         _state.value = _state.value.copy(focusedItem = null)
-        mutate(toast = if (markDone) "Completed & saved breadcrumb" else "Breadcrumb saved") {
+        val toast = if (markDone) {
+            ToastNotification(
+                message = "Completed",
+                undoLabel = "Undo",
+                onUndo = {
+                    mutate(toast = ToastNotification("Restored to active")) {
+                        backend.restoreItem(itemId)
+                    }
+                },
+            )
+        } else {
+            ToastNotification("Progress note saved")
+        }
+        mutate(toast = toast) {
             if (sentence.isNotBlank()) backend.saveBreadcrumb(itemId, sentence)
             if (markDone) backend.completeItem(itemId)
         }
@@ -221,7 +256,7 @@ class DeskController(
         val workspaceRef = if (lens == DomainLens.MAKER) cue?.takeIf { it.isNotBlank() } else null
         val waitingOn = if (lens == DomainLens.MANAGER) cue?.takeIf { it.isNotBlank() } else null
         val riskiestBet = if (lens == DomainLens.BET) cue?.takeIf { it.isNotBlank() } else null
-        mutate(toast = "Added to vault") {
+        mutate(toast = ToastNotification("Added to vault")) {
             backend.addQuickItem(
                 title = title,
                 bucket = bucket,
@@ -237,20 +272,31 @@ class DeskController(
     }
 
     fun triageDump(dumpId: Long, state: TriageState, bucket: Bucket? = null, lens: DomainLens? = null) {
-        mutate(toast = if (state == TriageState.ACTION) "Promoted to active item" else "Filed in vault") {
+        val msg = if (state == TriageState.ACTION) "Promoted to active" else "Kept as note"
+        mutate(
+            toast = ToastNotification(
+                message = msg,
+                undoLabel = "Undo",
+                onUndo = {
+                    mutate(toast = ToastNotification("Moved back to notes")) {
+                        backend.undoTriageDump(dumpId)
+                    }
+                },
+            ),
+        ) {
             backend.triageDump(dumpId, state, bucket, lens)
         }
     }
 
     fun clearToast() {
-        _state.value = _state.value.copy(toastMessage = null)
+        _state.value = _state.value.copy(toast = null)
     }
 
     fun dispose() {
         backend.close()
     }
 
-    private fun mutate(toast: String?, block: () -> Unit) {
+    private fun mutate(toast: ToastNotification?, block: () -> Unit) {
         scope.launch {
             try {
                 val snap = withContext(ioDispatcher) {
@@ -259,7 +305,7 @@ class DeskController(
                 }
                 _state.value = _state.value.copy(
                     snapshot = snap,
-                    toastMessage = toast,
+                    toast = toast,
                     errorMessage = null,
                 )
             } catch (e: Exception) {

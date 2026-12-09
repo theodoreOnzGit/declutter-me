@@ -172,6 +172,10 @@ class WebDemoBackend : DunBlurBackend {
         store().blocks.find { it.id == blockId }?.state = "VETOED"
     }
 
+    override fun unvetoBlock(blockId: Long) {
+        store().blocks.find { it.id == blockId }?.state = "DRAFT"
+    }
+
     override fun completeBriefing(date: String) {
         store().briefingCompleted = true
     }
@@ -185,6 +189,10 @@ class WebDemoBackend : DunBlurBackend {
 
     override fun completeItem(itemId: Long) {
         store().items.find { it.id == itemId }?.status = "DONE"
+    }
+
+    override fun restoreItem(itemId: Long) {
+        store().items.find { it.id == itemId }?.status = "ACTIVE"
     }
 
     override fun addQuickItem(
@@ -233,6 +241,10 @@ class WebDemoBackend : DunBlurBackend {
                 riskiestBet = null,
             )
         }
+    }
+
+    override fun undoTriageDump(dumpId: Long) {
+        store().dumps.find { it.id == dumpId }?.state = TriageState.UNTRIAGED
     }
 
     private fun isBucketOnDuty(mode: DayMode, bucket: Bucket): Boolean = when (mode) {

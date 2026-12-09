@@ -67,6 +67,10 @@ class AndroidRustBackend(private val filesDirPath: String) : DunBlurBackend {
         requireEngine().completeItem(itemId)
     }
 
+    override fun restoreItem(itemId: Long) {
+        requireEngine().setItemStatus(itemId, uniffi.dun_blur_ffi.FfiItemStatus.ACTIVE)
+    }
+
     override fun addQuickItem(
         title: String,
         bucket: Bucket,
