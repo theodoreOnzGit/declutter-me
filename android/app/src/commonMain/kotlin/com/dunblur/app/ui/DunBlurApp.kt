@@ -117,6 +117,9 @@ fun DunBlurApp(
     var showQuickCapture by remember { mutableStateOf(false) }
     var showDecisionSheet by remember { mutableStateOf(false) }
     var showAddItemDialog by remember { mutableStateOf(false) }
+    var showDecayReviewSheet by remember { mutableStateOf(false) }
+    var showRecycleBinSheet by remember { mutableStateOf(false) }
+    var intakeScope by remember { mutableStateOf<Pair<Long?, String?>?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(ui.toast) {
@@ -149,6 +152,10 @@ fun DunBlurApp(
                     .widthIn(max = 460.dp),
             ) {
                 val focused = ui.focusedItem
+                val activeCard = ui.activeNodeCard
+                val allLiveItems = remember(ui.snapshot) {
+                    ui.snapshot?.let { it.topThree + it.vaultItems }.orEmpty()
+                }
                 if (focused != null) {
                     FocusModeScreen(
                         item = focused,
@@ -156,6 +163,25 @@ fun DunBlurApp(
                         onExitWithBreadcrumb = { sentence, markDone ->
                             controller.exitFocusWithBreadcrumb(focused.id, sentence, markDone)
                         },
+                    )
+                } else if (activeCard != null) {
+                    NodeCardScreen(
+                        cardState = activeCard,
+                        allItems = allLiveItems,
+                        canGoBack = ui.canGoBack,
+                        canGoForward = ui.canGoForward,
+                        onGoBack = { controller.navigateBack() },
+                        onGoForward = { controller.navigateForward() },
+                        onClose = { controller.closeNodeCard() },
+                        onNavigateToNode = { controller.openNodeCard(it) },
+                        onSaveTitleAndNote = { id, title, note ->
+                            controller.saveNodeTitleAndNote(id, title, note)
+                        },
+                        onReparent = { id, parentId -> controller.reparentNode(id, parentId) },
+                        onUpdateAliases = { id, aliases -> controller.updateNodeAliases(id, aliases) },
+                        onTogglePinToDesk = { controller.togglePinToDesk(it) },
+                        onResolveRetention = { id, choice -> controller.resolveRetention(id, choice) },
+                        onStartFocus = { controller.enterFocus(it) },
                     )
                 } else {
                     Scaffold(
@@ -232,9 +258,9 @@ fun DunBlurApp(
                                     when (currentScreen) {
                                         Screen.DESK -> DeskGridScreen(
                                             snapshot = snapshot,
-                                            onFocusItem = { controller.enterFocus(it) },
+                                            onFocusItem = { controller.openNodeCard(it.id) },
                                             onOpenVault = { currentScreen = Screen.VAULT },
-                                            onEmptySlotTap = { showAddItemDialog = true },
+                                            onEmptySlotTap = { intakeScope = null to null },
                                         )
                                         Screen.TIMELINE -> TimelineScreen(
                                             snapshot = snapshot,
@@ -244,7 +270,7 @@ fun DunBlurApp(
                                         )
                                         Screen.VAULT -> VaultScreen(
                                             snapshot = snapshot,
-                                            onFocusItem = { controller.enterFocus(it) },
+                                            onFocusItem = { controller.openNodeCard(it.id) },
                                             onOpenAddItem = { showAddItemDialog = true },
                                             onSeedSample = { controller.seedSampleDay() },
                                             onOpenDecisions = { showDecisionSheet = true },
@@ -270,7 +296,19 @@ fun DunBlurApp(
                             },
                             onOpenItem = { item ->
                                 showDrawer = false
-                                controller.enterFocus(item)
+                                controller.openNodeCard(item.id)
+                            },
+                            onLaunchIntake = { parentId, parentTitle ->
+                                showDrawer = false
+                                intakeScope = parentId to parentTitle
+                            },
+                            onOpenDecayReview = {
+                                showDrawer = false
+                                showDecayReviewSheet = true
+                            },
+                            onOpenRecycleBin = {
+                                showDrawer = false
+                                showRecycleBinSheet = true
                             },
                             onQuickCapture = { text ->
                                 controller.captureRaw(text)
@@ -330,6 +368,43 @@ fun DunBlurApp(
                             onDismiss = { showAddItemDialog = false },
                         )
                     }
+
+                    val activeIntake = intakeScope
+                    if (activeIntake != null && ui.snapshot != null) {
+                        val suggestions = ui.snapshot!!.pendingDecisions.map { it.content } +
+                            ui.snapshot!!.vaultItems.take(3).map { it.title }
+                        IntakeNodeSheet(
+                            scopedParentTitle = activeIntake.second,
+                            scopedParentId = activeIntake.first,
+                            suggestions = suggestions.distinct().take(3),
+                            onSubmitIntake = { text, parentId, answers ->
+                                controller.submitIntake(text, parentId, answers)
+                            },
+                            onAutoCreated = {
+                                intakeScope = null
+                                showDrawer = true
+                            },
+                            onDismiss = { intakeScope = null },
+                        )
+                    }
+
+                    if (showDecayReviewSheet && ui.snapshot != null) {
+                        DecayReviewSheet(
+                            prompts = ui.snapshot!!.dueDecayReviews,
+                            onResolveUnreviewed = { id, keep -> controller.resolveUnreviewed(id, keep) },
+                            onResolveRetention = { id, choice -> controller.resolveRetention(id, choice) },
+                            onDismiss = { showDecayReviewSheet = false },
+                        )
+                    }
+
+                    if (showRecycleBinSheet) {
+                        RecycleBinSheet(
+                            entries = ui.recycleBin,
+                            onRestore = { controller.restoreFromRecycleBin(it) },
+                            onEmptyNow = { controller.emptyRecycleBin() },
+                            onDismiss = { showRecycleBinSheet = false },
+                        )
+                    }
                 }
 
                 if (showQuickCapture) {
@@ -362,6 +437,9 @@ private fun RightSlideOutDrawer(
     snapshot: DeskSnapshotModel,
     onSelectScreen: (Screen) -> Unit,
     onOpenItem: (ItemModel) -> Unit,
+    onLaunchIntake: (Long?, String?) -> Unit,
+    onOpenDecayReview: () -> Unit,
+    onOpenRecycleBin: () -> Unit,
     onQuickCapture: (String) -> Unit,
     onOpenBriefing: () -> Unit,
     onSelectProfile: (VaultProfile) -> Unit,
@@ -449,6 +527,8 @@ private fun RightSlideOutDrawer(
                         profile = currentProfile,
                         snapshot = snapshot,
                         onOpenItem = onOpenItem,
+                        onLaunchIntake = onLaunchIntake,
+                        onOpenDecayReview = onOpenDecayReview,
                         modifier = Modifier.weight(1f),
                     )
 
@@ -600,13 +680,26 @@ private fun RightSlideOutDrawer(
                                 ) {
                                     Text("Morning Check-In")
                                 }
-                                if (snapshot.topThree.isEmpty() && snapshot.vaultItems.isEmpty()) {
-                                    OutlinedButton(
-                                        onClick = onSeedSample,
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Text("Sample Day")
-                                    }
+                                OutlinedButton(
+                                    onClick = onOpenRecycleBin,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        if (snapshot.recycleBinCount > 0) {
+                                            "Recycle Bin (${snapshot.recycleBinCount})"
+                                        } else {
+                                            "Recycle Bin"
+                                        },
+                                    )
+                                }
+                            }
+
+                            if (snapshot.topThree.isEmpty() && snapshot.vaultItems.isEmpty()) {
+                                OutlinedButton(
+                                    onClick = onSeedSample,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Load Sample Day")
                                 }
                             }
                         }

@@ -14,6 +14,13 @@ private data class DemoItem(
     var breadcrumb: String? = null,
     var workspaceRef: String? = null,
     var freshness: Float = 1.0f,
+    var pinned: Boolean = false,
+    var lifecycleState: LifecycleStateModel = LifecycleStateModel.ACTIVE,
+    var daysUntilExpiry: Int? = 60,
+    var ageDays: Int = 1,
+    var deletedDaysRemaining: Int = 30,
+    var parentId: Long? = null,
+    var aliases: List<String> = emptyList(),
 )
 
 private data class DemoAnchor(
@@ -56,7 +63,7 @@ class WebDemoBackend : DunBlurBackend {
     private val stores = mutableMapOf<VaultProfile, ProfileStore>()
     private var activeProfile: VaultProfile = VaultProfile.WORK
 
-    override fun todayIsoDate(): String = "2026-12-08"
+    override fun todayIsoDate(): String = "2026-12-09"
 
     override fun openProfile(profile: VaultProfile) {
         activeProfile = profile
@@ -70,12 +77,15 @@ class WebDemoBackend : DunBlurBackend {
 
     override fun getDeskSnapshot(date: String): DeskSnapshotModel {
         val s = store()
-        val nonDone = s.items.filter { it.status != "DONE" }
+        val liveItems = s.items.filter {
+            it.status != "DONE" && it.lifecycleState != LifecycleStateModel.RECYCLE_BIN
+        }
         val activeCandidates = mutableListOf<DemoItem>()
         val vault = mutableListOf<DemoItem>()
 
-        for (item in nonDone) {
-            if (item.status == "ACTIVE" && isBucketOnDuty(s.dayMode, item.bucket)) {
+        for (item in liveItems) {
+            val isOnDuty = isBucketOnDuty(s.dayMode, item.bucket)
+            if (item.pinned || (item.status == "ACTIVE" && isOnDuty)) {
                 activeCandidates.add(item)
             } else {
                 vault.add(item)
@@ -84,15 +94,17 @@ class WebDemoBackend : DunBlurBackend {
 
         val currentRank = energyRank(s.energy)
         activeCandidates.sortWith(
-            compareByDescending<DemoItem> {
-                val diff = energyRank(it.energyReq) - currentRank
-                val eScore = when {
-                    diff == 0 -> 3
-                    diff < 0 -> 2
-                    else -> 0
+            compareByDescending<DemoItem> { if (it.pinned) 1 else 0 }
+                .thenByDescending {
+                    val diff = energyRank(it.energyReq) - currentRank
+                    val eScore = when {
+                        diff == 0 -> 3
+                        diff < 0 -> 2
+                        else -> 0
+                    }
+                    eScore * 10 + it.importance
                 }
-                eScore * 10 + it.importance
-            }.thenBy { it.id }
+                .thenBy { it.id }
         )
 
         val topThree = activeCandidates.take(3).map { it.toModel() }
@@ -133,6 +145,17 @@ class WebDemoBackend : DunBlurBackend {
             emptyList()
         }
 
+        val dueDecay = liveItems.mapNotNull { item ->
+            when {
+                item.lifecycleState == LifecycleStateModel.UNREVIEWED && item.ageDays >= 7 ->
+                    DecayReviewPromptModel(item.id, item.title, isUnreviewed7Day = true, ageDays = item.ageDays)
+                item.lifecycleState == LifecycleStateModel.ACTIVE && (item.daysUntilExpiry ?: 60) <= 0 ->
+                    DecayReviewPromptModel(item.id, item.title, isUnreviewed7Day = false, ageDays = item.ageDays)
+                else -> null
+            }
+        }
+        val recycleCount = s.items.count { it.lifecycleState == LifecycleStateModel.RECYCLE_BIN }
+
         return DeskSnapshotModel(
             date = date,
             dayMode = s.dayMode,
@@ -144,6 +167,8 @@ class WebDemoBackend : DunBlurBackend {
             vaultCount = vault.size,
             pendingDecisions = pendingDecisions,
             totalRawDumps = untriaged.size,
+            dueDecayReviews = dueDecay,
+            recycleBinCount = recycleCount,
         )
     }
 
@@ -247,6 +272,253 @@ class WebDemoBackend : DunBlurBackend {
         store().dumps.find { it.id == dumpId }?.state = TriageState.UNTRIAGED
     }
 
+    // --- Task Set 3: Node Card CRUD, LSP Symbol Table, Decay-by-Default, Recycle Bin & Auto-Create Intake ---
+
+    override fun onOpenNode(itemId: Long): Boolean {
+        val item = store().items.find { it.id == itemId } ?: return false
+        if (item.lifecycleState == LifecycleStateModel.UNREVIEWED) {
+            item.lifecycleState = LifecycleStateModel.ACTIVE
+            item.daysUntilExpiry = 60
+            return true
+        }
+        return false
+    }
+
+    override fun updateItemTitleAndNote(itemId: Long, title: String, note: String) {
+        store().items.find { it.id == itemId }?.let {
+            it.title = title.trim()
+            it.breadcrumb = note.trim().ifEmpty { null }
+            it.freshness = 1.0f
+        }
+    }
+
+    override fun reparentItem(itemId: Long, newParentId: Long?) {
+        val s = store()
+        val item = s.items.find { it.id == itemId } ?: return
+        if (newParentId == itemId) return
+        // Cycle detection
+        var cursor = newParentId
+        val visited = mutableSetOf(itemId)
+        while (cursor != null) {
+            if (!visited.add(cursor)) return
+            cursor = s.items.find { it.id == cursor }?.parentId
+        }
+        item.parentId = newParentId
+    }
+
+    override fun updateItemAliases(itemId: Long, aliases: List<String>) {
+        store().items.find { it.id == itemId }?.let {
+            it.aliases = aliases.map { a -> a.trim() }.filter { a -> a.length >= 3 }.distinct()
+        }
+    }
+
+    override fun togglePinToDesk(itemId: Long) {
+        store().items.find { it.id == itemId }?.let {
+            it.pinned = !it.pinned
+            if (it.pinned) {
+                it.status = "ACTIVE"
+            } else {
+                it.status = "PARKED"
+            }
+        }
+    }
+
+    override fun getParentPath(itemId: Long): List<PathSegmentModel> {
+        val s = store()
+        val path = mutableListOf<PathSegmentModel>()
+        val seen = mutableSetOf(itemId)
+        var cursor = s.items.find { it.id == itemId }?.parentId
+        while (cursor != null && seen.add(cursor)) {
+            val parent = s.items.find { it.id == cursor } ?: break
+            path.add(0, PathSegmentModel(parent.id, parent.title))
+            cursor = parent.parentId
+        }
+        return path
+    }
+
+    override fun resolveSymbolSpans(selfItemId: Long, text: String): List<SymbolSpanModel> {
+        if (text.isBlank()) return emptyList()
+        val s = store()
+        val symbols = mutableListOf<Pair<String, Long>>()
+        for (item in s.items) {
+            if (item.id == selfItemId || item.lifecycleState == LifecycleStateModel.RECYCLE_BIN) continue
+            if (item.title.length >= 3) symbols.add(item.title to item.id)
+            for (alias in item.aliases) {
+                if (alias.length >= 3) symbols.add(alias to item.id)
+            }
+        }
+        // Longest-first to match full titles/phrases before shorter aliases
+        symbols.sortByDescending { it.first.length }
+
+        val lower = text.lowercase()
+        val occupied = BooleanArray(text.length)
+        val spans = mutableListOf<SymbolSpanModel>()
+
+        for ((sym, targetId) in symbols) {
+            val needle = sym.lowercase()
+            var start = 0
+            while (start <= lower.length - needle.length) {
+                val idx = lower.indexOf(needle, start)
+                if (idx < 0) break
+                val end = idx + needle.length
+                val leftOk = idx == 0 || !text[idx - 1].isLetterOrDigit()
+                val rightOk = end == text.length || !text[end].isLetterOrDigit()
+                val overlap = (idx until end).any { occupied[it] }
+                if (leftOk && rightOk && !overlap) {
+                    for (i in idx until end) occupied[i] = true
+                    spans.add(
+                        SymbolSpanModel(
+                            startIndex = idx,
+                            endIndex = end,
+                            targetItemId = targetId,
+                            matchedText = text.substring(idx, end),
+                        )
+                    )
+                }
+                start = idx + 1
+            }
+        }
+        return spans.sortedBy { it.startIndex }
+    }
+
+    override fun findReferences(targetItemId: Long): List<BacklinkRefModel> {
+        val s = store()
+        val refs = mutableListOf<BacklinkRefModel>()
+        for (item in s.items) {
+            if (item.id == targetItemId || item.lifecycleState == LifecycleStateModel.RECYCLE_BIN) continue
+            val note = item.breadcrumb ?: continue
+            val spans = resolveSymbolSpans(item.id, note)
+            if (spans.any { it.targetItemId == targetItemId }) {
+                refs.add(
+                    BacklinkRefModel(
+                        sourceItemId = item.id,
+                        sourceTitle = item.title,
+                        snippet = note.lineSequence().firstOrNull().orEmpty(),
+                    )
+                )
+            }
+        }
+        return refs
+    }
+
+    override fun resolveUnreviewedCheck(itemId: Long, stillImportant: Boolean) {
+        val item = store().items.find { it.id == itemId } ?: return
+        if (stillImportant) {
+            item.lifecycleState = LifecycleStateModel.ACTIVE
+            item.daysUntilExpiry = 60
+            item.ageDays = 0
+        } else {
+            item.lifecycleState = LifecycleStateModel.RECYCLE_BIN
+            item.deletedDaysRemaining = 30
+        }
+    }
+
+    override fun resolveRetentionCheck(itemId: Long, choice: RetentionChoiceModel) {
+        val item = store().items.find { it.id == itemId } ?: return
+        when (choice) {
+            RetentionChoiceModel.DELETE -> {
+                item.lifecycleState = LifecycleStateModel.RECYCLE_BIN
+                item.deletedDaysRemaining = 30
+            }
+            RetentionChoiceModel.DEFER_60D -> {
+                item.lifecycleState = LifecycleStateModel.ACTIVE
+                item.daysUntilExpiry = 60
+            }
+            RetentionChoiceModel.DEFER_2Y -> {
+                item.lifecycleState = LifecycleStateModel.ACTIVE
+                item.daysUntilExpiry = 730
+            }
+            RetentionChoiceModel.MAKE_PERMANENT -> {
+                item.lifecycleState = LifecycleStateModel.PERMANENT
+                item.daysUntilExpiry = null
+            }
+        }
+    }
+
+    override fun listRecycleBin(): List<RecycleBinEntryModel> =
+        store().items
+            .filter { it.lifecycleState == LifecycleStateModel.RECYCLE_BIN }
+            .map { RecycleBinEntryModel(it.id, it.title, it.deletedDaysRemaining) }
+
+    override fun restoreFromRecycleBin(itemId: Long) {
+        store().items.find { it.id == itemId }?.let {
+            it.lifecycleState = LifecycleStateModel.ACTIVE
+            it.daysUntilExpiry = 60
+            if (it.status == "DONE") it.status = "PARKED"
+        }
+    }
+
+    override fun emptyRecycleBin() {
+        store().items.removeAll { it.lifecycleState == LifecycleStateModel.RECYCLE_BIN }
+    }
+
+    override fun submitIntake(
+        text: String,
+        scopedParentId: Long?,
+        answers: Map<String, String>,
+    ): IntakeOutcomeModel {
+        val trimmed = text.trim()
+        val lower = trimmed.lowercase()
+        val clearLens = when {
+            lower.contains("code") || lower.contains("build") || lower.contains("rust") || lower.contains("benchmark") -> DomainLens.MAKER
+            lower.contains("email") || lower.contains("budget") || lower.contains("meeting") || lower.contains("reply") -> DomainLens.MANAGER
+            lower.contains("test") || lower.contains("experiment") || lower.contains("idea") || lower.contains("try") -> DomainLens.BET
+            else -> null
+        }
+
+        if (scopedParentId == null && clearLens == null && answers.isEmpty()) {
+            return IntakeOutcomeModel.NeedsClarification(
+                questions = listOf(
+                    ClarificationQuestionModel(
+                        id = "lens",
+                        prompt = "What kind of focus is this?",
+                        options = listOf("Deep Work", "Admin", "Experiment"),
+                        allowOther = true,
+                    ),
+                    ClarificationQuestionModel(
+                        id = "placement",
+                        prompt = "Where should this live?",
+                        options = listOf("Map & Vault", "Pin to Desk"),
+                        allowOther = false,
+                    ),
+                ),
+            )
+        }
+
+        val s = store()
+        val parent = scopedParentId?.let { pid -> s.items.find { it.id == pid } }
+        val resolvedLens = when (answers["lens"]) {
+            "Deep Work" -> DomainLens.MAKER
+            "Admin" -> DomainLens.MANAGER
+            "Experiment" -> DomainLens.BET
+            else -> clearLens ?: parent?.lens ?: DomainLens.MAKER
+        }
+        val pinToDesk = answers["placement"] == "Pin to Desk"
+        val newId = s.nextId++
+        val shortTitle = trimmed.lineSequence().first().take(72)
+        val extraNote = trimmed.lineSequence().drop(1).joinToString("\n").ifBlank { null }
+
+        s.items.add(
+            DemoItem(
+                id = newId,
+                title = shortTitle,
+                bucket = parent?.bucket ?: if (activeProfile == VaultProfile.WORK) Bucket.WORK else Bucket.FAMILY,
+                lens = resolvedLens,
+                energyReq = EnergyLevel.STEADY,
+                importance = if (pinToDesk) 3 else 2,
+                estMinutes = 45,
+                status = if (pinToDesk) "ACTIVE" else "PARKED",
+                breadcrumb = extraNote,
+                pinned = pinToDesk,
+                lifecycleState = LifecycleStateModel.UNREVIEWED,
+                daysUntilExpiry = 60,
+                ageDays = 0,
+                parentId = scopedParentId,
+            )
+        )
+        return IntakeOutcomeModel.AutoCreated(newId, shortTitle)
+    }
+
     private fun isBucketOnDuty(mode: DayMode, bucket: Bucket): Boolean = when (mode) {
         DayMode.WORK_DAY -> bucket == Bucket.WORK || bucket == Bucket.PASSION
         DayMode.FAMILY_DAY -> bucket == Bucket.FAMILY || bucket == Bucket.FRIENDS
@@ -273,6 +545,11 @@ class WebDemoBackend : DunBlurBackend {
         workspaceRef = workspaceRef,
         estMinutes = estMinutes,
         freshness = freshness,
+        pinned = pinned,
+        lifecycleState = lifecycleState,
+        daysUntilExpiry = daysUntilExpiry,
+        parentId = parentId,
+        aliases = aliases,
     )
 
     private fun createSeededStore(profile: VaultProfile, date: String): ProfileStore {
@@ -290,8 +567,9 @@ class WebDemoBackend : DunBlurBackend {
                         importance = 3,
                         estMinutes = 30,
                         status = "ACTIVE",
-                        breadcrumb = "Check if Saturday 6pm works for everyone.",
+                        breadcrumb = "Check if Saturday 6pm works for everyone before sorting Kyoto photos.",
                         waitingOn = "Family group chat",
+                        aliases = listOf("Family Dinner"),
                     ),
                     DemoItem(
                         id = 2,
@@ -305,6 +583,7 @@ class WebDemoBackend : DunBlurBackend {
                         breadcrumb = "Culled Kyoto day 1–2; start from Fushimi Inari set.",
                         workspaceRef = "photos/kyoto-2026",
                         freshness = 0.92f,
+                        aliases = listOf("Kyoto photos", "Kyoto"),
                     ),
                     DemoItem(
                         id = 3,
@@ -317,6 +596,7 @@ class WebDemoBackend : DunBlurBackend {
                         status = "ACTIVE",
                         breadcrumb = "He's free Sunday morning near Tiong Bahru.",
                         freshness = 0.85f,
+                        aliases = listOf("Wei Ming"),
                     ),
                     DemoItem(
                         id = 4,
@@ -329,6 +609,7 @@ class WebDemoBackend : DunBlurBackend {
                         status = "PARKED",
                         waitingOn = "Updated digital photo",
                         freshness = 0.68f,
+                        parentId = 1,
                     ),
                 ),
                 anchors = mutableListOf(
@@ -354,8 +635,10 @@ class WebDemoBackend : DunBlurBackend {
                     importance = 3,
                     estMinutes = 120,
                     status = "ACTIVE",
-                    breadcrumb = "Finished fixture setup; measure p95 query latency under 20ms.",
+                    breadcrumb = "Finished fixture setup; compare with Dual-Corpus ATTACH and check Priya budget.",
                     workspaceRef = "declutter-me@develop",
+                    aliases = listOf("Turso", "vector benchmark"),
+                    daysUntilExpiry = 54,
                 ),
                 DemoItem(
                     id = 2,
@@ -366,9 +649,11 @@ class WebDemoBackend : DunBlurBackend {
                     importance = 2,
                     estMinutes = 30,
                     status = "ACTIVE",
-                    breadcrumb = "Sent cost table yesterday; verify final SKU lead times.",
+                    breadcrumb = "Sent cost table yesterday; verify final SKU lead times with Supplier.",
                     waitingOn = "Priya (Finance)",
                     freshness = 0.95f,
+                    aliases = listOf("Priya", "Q3 budget"),
+                    daysUntilExpiry = 48,
                 ),
                 DemoItem(
                     id = 3,
@@ -379,9 +664,11 @@ class WebDemoBackend : DunBlurBackend {
                     importance = 3,
                     estMinutes = 60,
                     status = "ACTIVE",
-                    breadcrumb = "APK loads cleanly; observe if 2×2 desk feels calm.",
+                    breadcrumb = "APK loads cleanly; observe if 2×2 desk feels calm after Turso sync.",
                     riskiestBet = "People will use a zero-metadata 1-tap sink instead of self-chat.",
                     freshness = 0.9f,
+                    aliases = listOf("Android widget", "capture widget"),
+                    daysUntilExpiry = 58,
                 ),
                 DemoItem(
                     id = 4,
@@ -392,7 +679,11 @@ class WebDemoBackend : DunBlurBackend {
                     importance = 2,
                     estMinutes = 20,
                     status = "PARKED",
+                    breadcrumb = "Follow up once Priya confirms Q3 budget.",
                     freshness = 0.72f,
+                    parentId = 2,
+                    aliases = listOf("Supplier"),
+                    daysUntilExpiry = 42,
                 ),
                 DemoItem(
                     id = 5,
@@ -406,6 +697,10 @@ class WebDemoBackend : DunBlurBackend {
                     waitingOn = "Alex (Security)",
                     breadcrumb = "Follow up Thursday if no reply.",
                     freshness = 0.75f,
+                    parentId = 2,
+                    lifecycleState = LifecycleStateModel.ACTIVE,
+                    daysUntilExpiry = 0, // Triggers 60-day Keep-or-Decay review banner in drawer
+                    ageDays = 61,
                 ),
                 DemoItem(
                     id = 6,
@@ -416,8 +711,28 @@ class WebDemoBackend : DunBlurBackend {
                     importance = 2,
                     estMinutes = 90,
                     status = "PARKED",
+                    breadcrumb = "Document read-only public_corpus.db alongside human.db for Turso.",
                     workspaceRef = "declutter-me/docs",
                     freshness = 0.62f,
+                    parentId = 1,
+                    aliases = listOf("Dual-Corpus ATTACH", "dual-corpus"),
+                    lifecycleState = LifecycleStateModel.PERMANENT,
+                    daysUntilExpiry = null,
+                ),
+                DemoItem(
+                    id = 7,
+                    title = "Explore voice-to-vault capture shortcut",
+                    bucket = Bucket.PASSION,
+                    lens = DomainLens.BET,
+                    energyReq = EnergyLevel.LOW,
+                    importance = 1,
+                    estMinutes = 30,
+                    status = "PARKED",
+                    breadcrumb = "Auto-created from quick note; tap to review and approve.",
+                    parentId = 3,
+                    lifecycleState = LifecycleStateModel.UNREVIEWED,
+                    daysUntilExpiry = 60,
+                    ageDays = 8, // Triggers 7-day "Still important?" check
                 ),
             ),
             anchors = mutableListOf(
@@ -428,6 +743,10 @@ class WebDemoBackend : DunBlurBackend {
                 DemoBlock(1, 1, "${date}T10:30:00", "${date}T12:30:00", "ACCEPTED"),
                 DemoBlock(2, 2, "${date}T13:00:00", "${date}T13:30:00", "DRAFT"),
                 DemoBlock(3, 3, "${date}T15:15:00", "${date}T16:15:00", "DRAFT"),
+            ),
+            dumps = mutableListOf(
+                DemoDump(901, "Compare candle vs fastembed binary size on ARM64"),
+                DemoDump(902, "Ask Priya whether Q3 server budget includes test phone"),
             ),
         )
     }

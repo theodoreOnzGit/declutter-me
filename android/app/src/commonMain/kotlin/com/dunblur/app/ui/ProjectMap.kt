@@ -2,22 +2,27 @@ package com.dunblur.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -30,8 +35,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.dunblur.app.DeskSnapshotModel
 import com.dunblur.app.DomainLens
 import com.dunblur.app.ItemModel
+import com.dunblur.app.LifecycleStateModel
 import com.dunblur.app.VaultProfile
 import kotlin.math.PI
 import kotlin.math.abs
@@ -85,11 +95,14 @@ private data class FuzzySearchResult(
  * - Tap any cluster to smoothly drill in; tap center node to step back up; tap leaf task to open.
  * - Top fuzzy-find search bar returning 3–5 capped results.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ProjectMapSection(
     profile: VaultProfile,
     snapshot: DeskSnapshotModel,
     onOpenItem: (ItemModel) -> Unit,
+    onLaunchIntake: (parentId: Long?, parentTitle: String?) -> Unit,
+    onOpenDecayReview: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val allItems = remember(snapshot) { snapshot.topThree + snapshot.vaultItems }
@@ -118,14 +131,65 @@ fun ProjectMapSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // 1. Top Fuzzy-Find Search Bar (#25)
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Search projects, tasks, notes...") },
-            singleLine = true,
+        // 1. Top Fuzzy-Find Search Bar (#25) + subtle + button for AI Node Creation (#27)
+        Row(
             modifier = Modifier.fillMaxWidth(),
-        )
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search projects, tasks, notes...") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+                IconButton(onClick = { onLaunchIntake(null, null) }) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Add node to map",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+        }
+
+        // Subtle non-intrusive Decay Review chip inside drawer (#30)
+        if (snapshot.dueDecayReviews.isNotEmpty()) {
+            val count = snapshot.dueDecayReviews.size
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenDecayReview),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "$count item${if (count == 1) "" else "s"} due for review",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Text(
+                        text = "Review →",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
 
         Box(
             modifier = Modifier
@@ -138,6 +202,11 @@ fun ProjectMapSection(
                     .fillMaxSize()
                     .clip(RoundedCornerShape(16.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onLongPress = { onLaunchIntake(null, null) },
+                        )
+                    }
                     .pointerInput(Unit) {
                         detectTransformGestures { _, pan, gestureZoom, _ ->
                             zoom = (zoom * gestureZoom).coerceIn(0.7f, 2.0f)
@@ -174,15 +243,18 @@ fun ProjectMapSection(
                     val isHighlighted = highlightedNodeId == p.node.id
                     val isCenter = p.ring == 0
                     val isCluster = p.node.kind == MapNodeKind.CLUSTER
+                    val isUnreviewed = p.node.item?.lifecycleState == LifecycleStateModel.UNREVIEWED
                     val containerColor = when {
                         isHighlighted -> MaterialTheme.colorScheme.primary
                         isCenter -> MaterialTheme.colorScheme.primaryContainer
+                        isUnreviewed -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f)
                         isCluster -> MaterialTheme.colorScheme.surface
-                        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
+                        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
                     }
                     val contentColor = when {
                         isHighlighted -> MaterialTheme.colorScheme.onPrimary
                         isCenter -> MaterialTheme.colorScheme.onPrimaryContainer
+                        isUnreviewed -> MaterialTheme.colorScheme.onSurfaceVariant
                         else -> MaterialTheme.colorScheme.onSurface
                     }
                     val borderColor = when {
@@ -197,11 +269,9 @@ fun ProjectMapSection(
                     }
                     val halfW = with(density) { (maxNodeWidth / 2).toPx() }
                     val halfH = with(density) { 18.dp.toPx() }
+                    val nodeShape = RoundedCornerShape(if (isCenter) 999.dp else 12.dp)
 
-                    Surface(
-                        shape = RoundedCornerShape(if (isCenter) 999.dp else 12.dp),
-                        color = containerColor,
-                        border = BorderStroke(if (isHighlighted || isCenter) 1.5.dp else 1.dp, borderColor),
+                    Box(
                         modifier = Modifier
                             .offset {
                                 IntOffset(
@@ -210,31 +280,60 @@ fun ProjectMapSection(
                                 )
                             }
                             .widthIn(min = 60.dp, max = maxNodeWidth)
-                            .clip(RoundedCornerShape(if (isCenter) 999.dp else 12.dp))
-                            .clickable {
-                                highlightedNodeId = p.node.id
-                                when (p.node.kind) {
-                                    MapNodeKind.ROOT -> {
-                                        focusedClusterId = null
-                                        panOffset = Offset.Zero
-                                        zoom = 1f
-                                    }
-                                    MapNodeKind.CLUSTER -> {
-                                        if (focusedClusterId == p.node.id) {
-                                            // Tapping focused center steps back up to Root
+                            .alpha(if (isUnreviewed) 0.82f else 1f)
+                            .clip(nodeShape)
+                            .background(containerColor)
+                            .combinedClickable(
+                                onClick = {
+                                    highlightedNodeId = p.node.id
+                                    when (p.node.kind) {
+                                        MapNodeKind.ROOT -> {
                                             focusedClusterId = null
-                                        } else {
-                                            focusedClusterId = p.node.id
+                                            panOffset = Offset.Zero
+                                            zoom = 1f
                                         }
-                                        panOffset = Offset.Zero
-                                        zoom = 1f
+                                        MapNodeKind.CLUSTER -> {
+                                            if (focusedClusterId == p.node.id) {
+                                                focusedClusterId = null
+                                            } else {
+                                                focusedClusterId = p.node.id
+                                            }
+                                            panOffset = Offset.Zero
+                                            zoom = 1f
+                                        }
+                                        MapNodeKind.ITEM -> {
+                                            p.node.item?.let(onOpenItem)
+                                        }
                                     }
-                                    MapNodeKind.ITEM -> {
-                                        p.node.item?.let(onOpenItem)
-                                    }
-                                }
-                            },
+                                },
+                                onLongClick = {
+                                    onLaunchIntake(p.node.item?.id, p.node.label)
+                                },
+                            ),
                     ) {
+                        if (isUnreviewed) {
+                            val dashColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            Canvas(modifier = Modifier.matchParentSize()) {
+                                drawRoundRect(
+                                    color = dashColor,
+                                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                                    style = Stroke(
+                                        width = 1.4.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f),
+                                    ),
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = nodeShape,
+                                color = androidx.compose.ui.graphics.Color.Transparent,
+                                border = BorderStroke(
+                                    if (isHighlighted || isCenter) 1.5.dp else 1.dp,
+                                    borderColor,
+                                ),
+                                modifier = Modifier.matchParentSize(),
+                            ) {}
+                        }
                         Text(
                             text = p.node.label,
                             style = when (p.ring) {
