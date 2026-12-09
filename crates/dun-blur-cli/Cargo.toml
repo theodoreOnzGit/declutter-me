@@ -1,0 +1,14 @@
+[package]
+name = "dun-blur-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dun-blur"
+path = "src/main.rs"
+
+[dependencies]
+dun-blur-core = { path = "../dun-blur-core", features = ["turso-storage"] }
+jiff.workspace = true
+tokio.workspace = true

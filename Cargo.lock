@@ -589,9 +589,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dun-blur-cli"
+version = "0.1.0"
+dependencies = [
+ "dun-blur-core",
+ "jiff",
+ "tokio",
+]
+
+[[package]]
 name = "dun-blur-core"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "async-trait",
  "jiff",
  "serde",

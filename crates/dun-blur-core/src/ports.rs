@@ -66,6 +66,25 @@ pub trait Storage: Send + Sync {
         deleted_at: Option<&str>,
         touched_at: &str,
     ) -> Result<bool>;
+    async fn update_item_title_and_note(
+        &self,
+        item_id: i64,
+        title: &str,
+        note: &str,
+        touched_at: &str,
+    ) -> Result<bool>;
+    async fn update_item_parent(
+        &self,
+        item_id: i64,
+        parent_id: Option<i64>,
+        touched_at: &str,
+    ) -> Result<bool>;
+    async fn update_item_aliases(
+        &self,
+        item_id: i64,
+        aliases: &[String],
+        touched_at: &str,
+    ) -> Result<bool>;
     async fn hard_delete_items(&self, item_ids: &[i64]) -> Result<u64>;
 
     async fn load_daily_state(&self, date: &str) -> Result<(DayMode, EnergyLevel, bool)>;

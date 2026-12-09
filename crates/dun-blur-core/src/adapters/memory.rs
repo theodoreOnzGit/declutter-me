@@ -130,6 +130,8 @@ impl Storage for InMemoryStorage {
             approved_at: approved_at.map(ToOwned::to_owned),
             expires_at: expires_at.map(ToOwned::to_owned),
             deleted_at: None,
+            parent_id: None,
+            aliases: Vec::new(),
         });
         Ok(id)
     }
@@ -212,6 +214,61 @@ impl Storage for InMemoryStorage {
         Ok(false)
     }
 
+    async fn update_item_title_and_note(
+        &self,
+        item_id: i64,
+        title: &str,
+        note: &str,
+        touched_at: &str,
+    ) -> Result<bool> {
+        let mut s = self.lock()?;
+        if let Some(item) = s.items.iter_mut().find(|i| i.id == item_id) {
+            item.title = title.trim().to_string();
+            item.breadcrumb = if note.trim().is_empty() {
+                None
+            } else {
+                Some(note.to_string())
+            };
+            item.last_touched_at = touched_at.to_string();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn update_item_parent(
+        &self,
+        item_id: i64,
+        parent_id: Option<i64>,
+        touched_at: &str,
+    ) -> Result<bool> {
+        let mut s = self.lock()?;
+        if let Some(item) = s.items.iter_mut().find(|i| i.id == item_id) {
+            item.parent_id = parent_id;
+            item.last_touched_at = touched_at.to_string();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn update_item_aliases(
+        &self,
+        item_id: i64,
+        aliases: &[String],
+        touched_at: &str,
+    ) -> Result<bool> {
+        let mut s = self.lock()?;
+        if let Some(item) = s.items.iter_mut().find(|i| i.id == item_id) {
+            item.aliases = aliases
+                .iter()
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty())
+                .collect();
+            item.last_touched_at = touched_at.to_string();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     async fn hard_delete_items(&self, item_ids: &[i64]) -> Result<u64> {
         if item_ids.is_empty() {
             return Ok(0);
@@ -219,6 +276,11 @@ impl Storage for InMemoryStorage {
         let mut s = self.lock()?;
         let before = s.items.len();
         s.items.retain(|i| !item_ids.contains(&i.id));
+        for item in &mut s.items {
+            if item.parent_id.is_some_and(|pid| item_ids.contains(&pid)) {
+                item.parent_id = None;
+            }
+        }
         s.fluid_blocks.retain(|b| !item_ids.contains(&b.item_id));
         Ok((before - s.items.len()) as u64)
     }

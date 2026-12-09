@@ -7,6 +7,7 @@ use crate::intake::{
     AttachmentRef, ClarificationAnswer, ClarificationQuestion, IntakeBundle, NodePlacement,
     TriageOutcome,
 };
+use crate::lsp::{BacklinkRef, PathSegment, SymbolSpan, SymbolTable};
 use crate::model::{
     BlockState, Bucket, DayMode, DecayReviewKind, DecayReviewPrompt, DeskSnapshot, DomainLens,
     EnergyLevel, HardAnchor, Item, ItemStatus, LifecycleState, NewItemInput, NodeKind, RawDump,
@@ -576,6 +577,148 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
         hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
         hits.truncate(cap);
         Ok(hits)
+    }
+
+    /// Inline auto-save for the 3-element Node Card (Title + Note; first line doubles as Desk breadcrumb).
+    pub async fn update_item_title_and_note(
+        &self,
+        item_id: i64,
+        title: &str,
+        note: &str,
+    ) -> Result<()> {
+        if title.trim().is_empty() {
+            return Err(CoreError::InvalidInput("item title cannot be empty".into()));
+        }
+        let now = self.now_iso();
+        let updated = self
+            .storage
+            .update_item_title_and_note(item_id, title, note, &now)
+            .await?;
+        if !updated {
+            return Err(CoreError::NotFound(format!("item {item_id}")));
+        }
+        Ok(())
+    }
+
+    /// Re-parent a node in the Project Map hierarchy (rejects self-parenting and cycles).
+    pub async fn reparent_item(&self, item_id: i64, new_parent_id: Option<i64>) -> Result<()> {
+        if let Some(pid) = new_parent_id {
+            if pid == item_id {
+                return Err(CoreError::InvalidInput(
+                    "a node cannot be its own parent".into(),
+                ));
+            }
+            let all = self.storage.list_all_items().await?;
+            let by_id: HashMap<i64, Option<i64>> =
+                all.iter().map(|i| (i.id, i.parent_id)).collect();
+            if !by_id.contains_key(&pid) {
+                return Err(CoreError::NotFound(format!("parent item {pid}")));
+            }
+            // Walk ancestors of new_parent_id to ensure item_id is not an ancestor (cycle guard).
+            let mut cursor = Some(pid);
+            let mut depth = 0;
+            while let Some(curr) = cursor {
+                if curr == item_id {
+                    return Err(CoreError::InvalidInput(
+                        "reparenting would create a cycle".into(),
+                    ));
+                }
+                depth += 1;
+                if depth > 64 {
+                    break;
+                }
+                cursor = by_id.get(&curr).copied().flatten();
+            }
+        }
+        let now = self.now_iso();
+        let updated = self
+            .storage
+            .update_item_parent(item_id, new_parent_id, &now)
+            .await?;
+        if !updated {
+            return Err(CoreError::NotFound(format!("item {item_id}")));
+        }
+        Ok(())
+    }
+
+    /// Update a node's LSP aliases/synonyms.
+    pub async fn update_item_aliases(&self, item_id: i64, aliases: &[String]) -> Result<()> {
+        let now = self.now_iso();
+        let updated = self
+            .storage
+            .update_item_aliases(item_id, aliases, &now)
+            .await?;
+        if !updated {
+            return Err(CoreError::NotFound(format!("item {item_id}")));
+        }
+        Ok(())
+    }
+
+    /// Return ordered ancestor segments (`[Root, ..., Parent]`) for the clickable Parent Path.
+    pub async fn get_parent_path(&self, item_id: i64) -> Result<Vec<PathSegment>> {
+        let all = self.storage.list_all_items().await?;
+        let by_id: HashMap<i64, _> = all.iter().map(|i| (i.id, i)).collect();
+        let Some(start) = by_id.get(&item_id) else {
+            return Err(CoreError::NotFound(format!("item {item_id}")));
+        };
+        let mut segments = Vec::new();
+        let mut cursor = start.parent_id;
+        let mut seen = Vec::new();
+        while let Some(pid) = cursor {
+            if seen.contains(&pid) || seen.len() > 32 {
+                break;
+            }
+            seen.push(pid);
+            let Some(parent) = by_id.get(&pid) else {
+                break;
+            };
+            if parent.lifecycle_state == LifecycleState::RecycleBin {
+                break;
+            }
+            segments.push(PathSegment {
+                item_id: parent.id,
+                title: parent.title.clone(),
+            });
+            cursor = parent.parent_id;
+        }
+        segments.reverse();
+        Ok(segments)
+    }
+
+    /// Single-pass O(n) LSP auto-linking: find all whole-word symbol spans inside `note_text`.
+    pub async fn resolve_symbol_spans(
+        &self,
+        self_item_id: i64,
+        note_text: &str,
+    ) -> Result<Vec<SymbolSpan>> {
+        let all = self.storage.list_all_items().await?;
+        let table = SymbolTable::build(&all);
+        Ok(table.find_spans(self_item_id, note_text))
+    }
+
+    /// Find References (backlinks): list all non-`RECYCLE_BIN` nodes whose note mentions `target_item_id`.
+    pub async fn find_references(&self, target_item_id: i64) -> Result<Vec<BacklinkRef>> {
+        let all = self.storage.list_all_items().await?;
+        let table = SymbolTable::build(&all);
+        let mut refs = Vec::new();
+        for item in &all {
+            if item.id == target_item_id || item.lifecycle_state == LifecycleState::RecycleBin {
+                continue;
+            }
+            let Some(note) = item.breadcrumb.as_deref() else {
+                continue;
+            };
+            let spans = table.find_spans(item.id, note);
+            if spans.iter().any(|s| s.target_item_id == target_item_id) {
+                let first_line = note.lines().next().unwrap_or(note).trim().to_string();
+                refs.push(BacklinkRef {
+                    source_item_id: item.id,
+                    source_title: item.title.clone(),
+                    snippet: first_line,
+                });
+            }
+        }
+        Ok(refs)
     }
 
     /// Save a single-sentence breadcrumb when exiting Focus Mode.

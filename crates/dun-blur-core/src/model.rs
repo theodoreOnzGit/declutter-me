@@ -323,6 +323,8 @@ pub struct Item {
     pub approved_at: Option<String>,
     pub expires_at: Option<String>,
     pub deleted_at: Option<String>,
+    pub parent_id: Option<i64>,
+    pub aliases: Vec<String>,
     /// Visual contrast factor (1.0 = fresh, down to 0.35 = neglected fade)
     pub freshness: f32,
 }
@@ -407,6 +409,8 @@ pub struct StoredItem {
     pub approved_at: Option<String>,
     pub expires_at: Option<String>,
     pub deleted_at: Option<String>,
+    pub parent_id: Option<i64>,
+    pub aliases: Vec<String>,
 }
 
 impl StoredItem {
@@ -433,6 +437,8 @@ impl StoredItem {
             approved_at: self.approved_at,
             expires_at: self.expires_at,
             deleted_at: self.deleted_at,
+            parent_id: self.parent_id,
+            aliases: self.aliases,
             freshness,
         }
     }

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/dun-blur-core",
     "crates/dun-blur-ffi",
+    "crates/dun-blur-cli",
 ]
 
 [workspace.package]
@@ -11,6 +12,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+aho-corasick = "1"
 async-trait = "0.1"
 turso = { version = "0.8", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

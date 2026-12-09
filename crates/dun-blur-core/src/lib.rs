@@ -2,6 +2,7 @@ pub mod adapters;
 pub mod engine;
 pub mod error;
 pub mod intake;
+pub mod lsp;
 pub mod model;
 pub mod ports;
 pub mod schema;
@@ -21,6 +22,7 @@ pub use intake::{
     AttachmentRef, ClarificationAnswer, ClarificationQuestion, IntakeBundle, NodePlacement,
     TriageOutcome,
 };
+pub use lsp::{BacklinkRef, PathSegment, SymbolSpan, SymbolTable};
 pub use model::{
     BlockState, Bucket, DayMode, DecayReviewKind, DecayReviewPrompt, DeskSnapshot, DomainLens,
     EnergyLevel, FluidBlock, HardAnchor, Item, ItemStatus, LifecycleState, NewItemInput, NodeKind,
@@ -321,6 +323,115 @@ mod tests {
         // Respects cap
         let capped = engine.fuzzy_search("a", 3).await.unwrap();
         assert!(capped.len() <= 3);
+    }
+
+    #[tokio::test]
+    async fn lsp_symbol_table_whole_word_aliases_backlinks_and_parent_path() {
+        let engine = Engine::with_storage(InMemoryStorage::new());
+
+        let work_id = engine
+            .add_item(NewItemInput {
+                title: "Work".into(),
+                bucket: Bucket::Work,
+                domain_lens: DomainLens::Manager,
+                node_kind: NodeKind::Task,
+                energy_req: EnergyLevel::Steady,
+                importance: 2,
+                pinned: false,
+                waiting_on: None,
+                riskiest_bet: None,
+                breadcrumb: None,
+                workspace_ref: None,
+                due_at: None,
+                est_minutes: 30,
+            })
+            .await
+            .unwrap();
+
+        let lab_id = engine
+            .add_item(NewItemInput {
+                title: "Lab".into(),
+                bucket: Bucket::Work,
+                domain_lens: DomainLens::Maker,
+                node_kind: NodeKind::Task,
+                energy_req: EnergyLevel::Deep,
+                importance: 3,
+                pinned: false,
+                waiting_on: None,
+                riskiest_bet: None,
+                breadcrumb: None,
+                workspace_ref: None,
+                due_at: None,
+                est_minutes: 90,
+            })
+            .await
+            .unwrap();
+        engine
+            .update_item_aliases(lab_id, &["WetLab".into(), "AI".into()]) // "AI" (<3 chars) must be skipped
+            .await
+            .unwrap();
+        engine.reparent_item(lab_id, Some(work_id)).await.unwrap();
+
+        let note_id = engine
+            .add_item(NewItemInput {
+                title: "Sensor Calibration".into(),
+                bucket: Bucket::Work,
+                domain_lens: DomainLens::Maker,
+                node_kind: NodeKind::Task,
+                energy_req: EnergyLevel::Deep,
+                importance: 2,
+                pinned: false,
+                waiting_on: None,
+                riskiest_bet: None,
+                breadcrumb: Some(
+                    "Check label printing before visiting the Lab and WetLab for AI run.".into(),
+                ),
+                workspace_ref: None,
+                due_at: None,
+                est_minutes: 60,
+            })
+            .await
+            .unwrap();
+        engine.reparent_item(note_id, Some(lab_id)).await.unwrap();
+
+        // Parent Path: [Work] / [Lab]
+        let path = engine.get_parent_path(note_id).await.unwrap();
+        assert_eq!(path.len(), 2);
+        assert_eq!(path[0].title, "Work");
+        assert_eq!(path[1].title, "Lab");
+
+        // Cycle guard rejects reparenting Work under Sensor Calibration
+        assert!(engine.reparent_item(work_id, Some(note_id)).await.is_err());
+
+        // Whole-word guard: "Lab" matches "Lab" and alias "WetLab", NOT "label" and NOT 2-char "AI"
+        let spans = engine
+            .resolve_symbol_spans(
+                note_id,
+                "Check label printing before visiting the Lab and WetLab for AI run.",
+            )
+            .await
+            .unwrap();
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].matched_text, "Lab");
+        assert_eq!(spans[0].target_item_id, lab_id);
+        assert_eq!(spans[1].matched_text, "WetLab");
+        assert_eq!(spans[1].target_item_id, lab_id);
+
+        // Find References (backlinks) for Lab -> Sensor Calibration
+        let refs = engine.find_references(lab_id).await.unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].source_item_id, note_id);
+
+        // Moving Lab to Recycle Bin excludes it from LSP symbol table immediately
+        engine
+            .resolve_retention_check(lab_id, RetentionChoice::Delete)
+            .await
+            .unwrap();
+        let spans_after_delete = engine
+            .resolve_symbol_spans(note_id, "visiting the Lab and WetLab")
+            .await
+            .unwrap();
+        assert!(spans_after_delete.is_empty());
     }
 
     #[cfg(feature = "turso-storage")]

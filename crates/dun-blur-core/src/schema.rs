@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS items (
     created_at      TEXT NOT NULL DEFAULT '',
     approved_at     TEXT,
     expires_at      TEXT,
-    deleted_at      TEXT
+    deleted_at      TEXT,
+    parent_id       INTEGER REFERENCES items(id),
+    aliases         TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS accounts (
@@ -80,11 +82,13 @@ CREATE TABLE IF NOT EXISTS daily_state (
 );
 "#;
 
-/// Additive column migrations for existing `human.db` databases created before lifecycle fields.
+/// Additive column migrations for existing `human.db` databases.
 pub const LIFECYCLE_MIGRATIONS: &[&str] = &[
     "ALTER TABLE items ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'ACTIVE'",
     "ALTER TABLE items ADD COLUMN created_at TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE items ADD COLUMN approved_at TEXT",
     "ALTER TABLE items ADD COLUMN expires_at TEXT",
     "ALTER TABLE items ADD COLUMN deleted_at TEXT",
+    "ALTER TABLE items ADD COLUMN parent_id INTEGER REFERENCES items(id)",
+    "ALTER TABLE items ADD COLUMN aliases TEXT NOT NULL DEFAULT ''",
 ];

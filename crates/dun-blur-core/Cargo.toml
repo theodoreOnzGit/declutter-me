@@ -9,6 +9,7 @@ default = []
 turso-storage = ["dep:turso"]
 
 [dependencies]
+aho-corasick.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 jiff.workspace = true

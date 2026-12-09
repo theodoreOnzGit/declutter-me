@@ -61,13 +61,15 @@ fn row_to_stored_item(row: &turso::Row) -> Result<StoredItem> {
         approved_at: row.get(18).map_err(map_err)?,
         expires_at: row.get(19).map_err(map_err)?,
         deleted_at: row.get(20).map_err(map_err)?,
+        parent_id: row.get(21).map_err(map_err)?,
+        aliases: parse_aliases(&row.get::<String>(22).unwrap_or_default()),
     })
 }
 
 const ITEM_SELECT_COLS: &str = "id, title, bucket, domain_lens, node_kind, energy_req, importance,
     pinned, status, waiting_on, riskiest_bet, breadcrumb, workspace_ref,
     due_at, est_minutes, last_touched_at, lifecycle_state, created_at,
-    approved_at, expires_at, deleted_at";
+    approved_at, expires_at, deleted_at, parent_id, aliases";
 
 #[async_trait::async_trait]
 impl Storage for TursoStorage {
@@ -323,9 +325,83 @@ impl Storage for TursoStorage {
         Ok(updated > 0)
     }
 
+    async fn update_item_title_and_note(
+        &self,
+        item_id: i64,
+        title: &str,
+        note: &str,
+        touched_at: &str,
+    ) -> Result<bool> {
+        let note_val = if note.trim().is_empty() {
+            Value::Null
+        } else {
+            Value::Text(note.to_string())
+        };
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE items SET title = ?1, breadcrumb = ?2, last_touched_at = ?3 WHERE id = ?4",
+                vec![
+                    Value::Text(title.trim().to_string()),
+                    note_val,
+                    Value::Text(touched_at.to_string()),
+                    Value::Integer(item_id),
+                ],
+            )
+            .await
+            .map_err(map_err)?;
+        Ok(updated > 0)
+    }
+
+    async fn update_item_parent(
+        &self,
+        item_id: i64,
+        parent_id: Option<i64>,
+        touched_at: &str,
+    ) -> Result<bool> {
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE items SET parent_id = ?1, last_touched_at = ?2 WHERE id = ?3",
+                vec![
+                    match parent_id {
+                        Some(pid) => Value::Integer(pid),
+                        None => Value::Null,
+                    },
+                    Value::Text(touched_at.to_string()),
+                    Value::Integer(item_id),
+                ],
+            )
+            .await
+            .map_err(map_err)?;
+        Ok(updated > 0)
+    }
+
+    async fn update_item_aliases(
+        &self,
+        item_id: i64,
+        aliases: &[String],
+        touched_at: &str,
+    ) -> Result<bool> {
+        let encoded = encode_aliases(aliases);
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE items SET aliases = ?1, last_touched_at = ?2 WHERE id = ?3",
+                (encoded.as_str(), touched_at, item_id),
+            )
+            .await
+            .map_err(map_err)?;
+        Ok(updated > 0)
+    }
+
     async fn hard_delete_items(&self, item_ids: &[i64]) -> Result<u64> {
         let mut deleted = 0u64;
         for &id in item_ids {
+            self.conn
+                .execute("UPDATE items SET parent_id = NULL WHERE parent_id = ?1", [id])
+                .await
+                .map_err(map_err)?;
             self.conn
                 .execute("DELETE FROM fluid_blocks WHERE item_id = ?1", [id])
                 .await
@@ -546,4 +622,21 @@ fn opt_str(v: Option<&str>) -> Value {
         Some(s) => Value::Text(s.to_string()),
         None => Value::Null,
     }
+}
+
+fn parse_aliases(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn encode_aliases(aliases: &[String]) -> String {
+    aliases
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
