@@ -1,16 +1,9 @@
-name: Android Pre-Release APK
+name: Android Release APK
 
 on:
   push:
-    tags:
-      - 'v*-dev.*'
-      - 'v*-alpha.*'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Pre-release tag (e.g. v0.1.0-dev.1)'
-        required: true
-        default: 'v0.1.0-dev.1'
+    branches:
+      - main
 
 permissions:
   contents: write
@@ -23,7 +16,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -50,15 +43,15 @@ jobs:
       - name: Build Android APK (Rust + UniFFI + Compose)
         run: ./scripts/build-android-apk.sh
 
-      - name: Publish GitHub Pre-Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="v0.1.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
           APK_NAME="dun-blur-${TAG}-arm64-debug.apk"
           cp android/app/build/outputs/apk/debug/app-debug.apk "${APK_NAME}"
           gh release create "${TAG}" "${APK_NAME}" \
-            --target "${{ github.sha }}" \
-            --prerelease \
+            --target "${GITHUB_SHA}" \
             --title "dun-blur ${TAG} (Android arm64-v8a)" \
-            --notes "Pre-release Android build of **dun-blur** (Rust \`dun-blur-core\` on Turso + UniFFI + Kotlin/Jetpack Compose). Install on Android 8.0+ (arm64-v8a)."
+            --notes "Android build of **dun-blur** triggered from squash merge to \`main\` (Rust \`dun-blur-core\` on Turso + UniFFI + Kotlin/Jetpack Compose)."

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f7f8fa" id="theme-color-meta" />
+  <title>dun-blur — Silent Vault, Tiny Viewport</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-profile="work" data-theme="light">
+  <div id="app" class="app-shell">
+    <!-- Minimal Top Bar: title + single ☰ menu button -->
+    <header class="top-bar" id="top-bar">
+      <h1 class="top-title" id="top-title">dun-blur</h1>
+      <button class="icon-btn" id="menu-btn" aria-label="Open menu">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <line x1="4" y1="7" x2="20" y2="7" />
+          <line x1="4" y1="12" x2="20" y2="12" />
+          <line x1="4" y1="17" x2="20" y2="17" />
+        </svg>
+      </button>
+    </header>
+
+    <!-- Main Viewport -->
+    <main class="main-viewport" id="main-viewport"></main>
+
+    <!-- Focus Mode Fullscreen Overlay -->
+    <section class="focus-overlay hidden" id="focus-overlay" aria-modal="true"></section>
+
+    <!-- Main Menu Modal Bottom Sheet (☰) -->
+    <div class="sheet-backdrop hidden" id="menu-backdrop">
+      <div class="bottom-sheet" id="menu-sheet" role="dialog" aria-label="Main Menu"></div>
+    </div>
+
+    <!-- Generic Modal Dialog (Briefing, Breadcrumb Exit, Add Item, Decision Needed, Stray Capture) -->
+    <div class="dialog-backdrop hidden" id="dialog-backdrop">
+      <div class="dialog-card" id="dialog-card" role="dialog"></div>
+    </div>
+
+    <!-- Subtle Toast -->
+    <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

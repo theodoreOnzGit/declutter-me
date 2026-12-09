@@ -5,6 +5,8 @@
 - **Work on `develop`**: All development and commits must be done on the `develop` branch (or feature branches branched off `develop`). Do not commit directly to `main`.
 - **Squash merge to `main` only when requested**: Only squash-merge `develop` into `main` when explicitly instructed by the user. Use a squash merge (`git merge --squash develop` or GitHub's "Squash and merge" on a PR) with a clear, descriptive commit message.
 - **Keep `develop` synced**: After squash-merging `develop` into `main`, sync `develop` with `main` (e.g., `git checkout develop && git merge main` or resetting `develop` to `main`) to avoid merge conflicts on future squash merges.
+- **Web demo branch (`web-deploy`)**: The GitHub Pages web demo deployment workflow (`.github/workflows/web-deploy.yml`) triggers **only** on pushes to `web-deploy`.
+- **Release workflow (`main` only)**: The Android APK release workflow triggers **only** on pushes (squash merges) to `main`.
 
 ## Project Structure
 
