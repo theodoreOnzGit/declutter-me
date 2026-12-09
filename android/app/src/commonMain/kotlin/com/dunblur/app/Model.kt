@@ -17,6 +17,8 @@ enum class ThemePreference(val label: String) {
     LIGHT("Light"),
     DARK("Dark"),
     SYSTEM("System"),
+    GRUVBOX_DARK("Gruvbox Dark"),
+    GRUVBOX_LIGHT("Gruvbox Light"),
 }
 
 enum class Bucket { FAMILY, WORK, PASSION, FRIENDS }

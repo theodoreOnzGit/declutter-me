@@ -70,6 +70,68 @@ private val HomeDarkColors = darkColorScheme(
     outline = Color(0xFF3B4A44),
 )
 
+// Gruvbox Dark (warm retro charcoal + cream fg, subtle blue vs aqua/green Work/Home accent)
+private val GruvboxDarkWorkColors = darkColorScheme(
+    primary = Color(0xFF83A598),
+    onPrimary = Color(0xFF1D2021),
+    primaryContainer = Color(0xFF3C4C47),
+    onPrimaryContainer = Color(0xFFEBDBB2),
+    secondary = Color(0xFFD79921),
+    secondaryContainer = Color(0xFF3C3836),
+    surface = Color(0xFF32302F),
+    surfaceVariant = Color(0xFF3C3836),
+    background = Color(0xFF282828),
+    onSurface = Color(0xFFEBDBB2),
+    onSurfaceVariant = Color(0xFFA89984),
+    outline = Color(0xFF665C54),
+)
+
+private val GruvboxDarkHomeColors = darkColorScheme(
+    primary = Color(0xFF8EC07C),
+    onPrimary = Color(0xFF1D2021),
+    primaryContainer = Color(0xFF3B4A38),
+    onPrimaryContainer = Color(0xFFEBDBB2),
+    secondary = Color(0xFFB8BB26),
+    secondaryContainer = Color(0xFF3C3836),
+    surface = Color(0xFF32302F),
+    surfaceVariant = Color(0xFF3C3836),
+    background = Color(0xFF282828),
+    onSurface = Color(0xFFEBDBB2),
+    onSurfaceVariant = Color(0xFFA89984),
+    outline = Color(0xFF665C54),
+)
+
+// Gruvbox Light (warm parchment bg + soft dark ink, subtle blue vs sage Work/Home accent)
+private val GruvboxLightWorkColors = lightColorScheme(
+    primary = Color(0xFF458588),
+    onPrimary = Color(0xFFFBF1C7),
+    primaryContainer = Color(0xFFD5E1D9),
+    onPrimaryContainer = Color(0xFF1D2021),
+    secondary = Color(0xFFB57614),
+    secondaryContainer = Color(0xFFEBDBB2),
+    surface = Color(0xFFF9F5D7),
+    surfaceVariant = Color(0xFFF2E5BC),
+    background = Color(0xFFFBF1C7),
+    onSurface = Color(0xFF3C3836),
+    onSurfaceVariant = Color(0xFF665C54),
+    outline = Color(0xFFBDAE93),
+)
+
+private val GruvboxLightHomeColors = lightColorScheme(
+    primary = Color(0xFF689D6A),
+    onPrimary = Color(0xFFFBF1C7),
+    primaryContainer = Color(0xFFDCE5CF),
+    onPrimaryContainer = Color(0xFF1D2021),
+    secondary = Color(0xFF79740E),
+    secondaryContainer = Color(0xFFEBDBB2),
+    surface = Color(0xFFF9F5D7),
+    surfaceVariant = Color(0xFFF2E5BC),
+    background = Color(0xFFFBF1C7),
+    onSurface = Color(0xFF3C3836),
+    onSurfaceVariant = Color(0xFF665C54),
+    outline = Color(0xFFBDAE93),
+)
+
 @Composable
 fun DunBlurTheme(
     profile: VaultProfile,
@@ -78,21 +140,31 @@ fun DunBlurTheme(
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
-    val useDark = when (themePreference) {
-        ThemePreference.LIGHT -> false
-        ThemePreference.DARK -> true
+    val useDarkSystemBars = when (themePreference) {
+        ThemePreference.LIGHT, ThemePreference.GRUVBOX_LIGHT -> false
+        ThemePreference.DARK, ThemePreference.GRUVBOX_DARK -> true
         ThemePreference.SYSTEM -> systemDark
     }
 
-    LaunchedEffect(useDark) {
-        onDarkThemeResolved(useDark)
+    LaunchedEffect(useDarkSystemBars) {
+        onDarkThemeResolved(useDarkSystemBars)
     }
 
-    val colors = when {
-        useDark && profile == VaultProfile.WORK -> WorkDarkColors
-        useDark && profile == VaultProfile.HOME -> HomeDarkColors
-        profile == VaultProfile.WORK -> WorkLightColors
-        else -> HomeLightColors
+    val colors = when (themePreference) {
+        ThemePreference.GRUVBOX_DARK ->
+            if (profile == VaultProfile.WORK) GruvboxDarkWorkColors else GruvboxDarkHomeColors
+        ThemePreference.GRUVBOX_LIGHT ->
+            if (profile == VaultProfile.WORK) GruvboxLightWorkColors else GruvboxLightHomeColors
+        ThemePreference.DARK ->
+            if (profile == VaultProfile.WORK) WorkDarkColors else HomeDarkColors
+        ThemePreference.LIGHT ->
+            if (profile == VaultProfile.WORK) WorkLightColors else HomeLightColors
+        ThemePreference.SYSTEM -> when {
+            systemDark && profile == VaultProfile.WORK -> WorkDarkColors
+            systemDark -> HomeDarkColors
+            profile == VaultProfile.WORK -> WorkLightColors
+            else -> HomeLightColors
+        }
     }
     MaterialTheme(
         colorScheme = colors,
