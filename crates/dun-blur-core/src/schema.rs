@@ -25,7 +25,12 @@ CREATE TABLE IF NOT EXISTS items (
     workspace_ref   TEXT,
     due_at          TEXT,
     est_minutes     INTEGER NOT NULL DEFAULT 45,
-    last_touched_at TEXT NOT NULL
+    last_touched_at TEXT NOT NULL,
+    lifecycle_state TEXT NOT NULL DEFAULT 'ACTIVE',  -- UNREVIEWED | ACTIVE | PERMANENT | RECYCLE_BIN
+    created_at      TEXT NOT NULL DEFAULT '',
+    approved_at     TEXT,
+    expires_at      TEXT,
+    deleted_at      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS accounts (
@@ -74,3 +79,12 @@ CREATE TABLE IF NOT EXISTS daily_state (
     updated_at         TEXT NOT NULL
 );
 "#;
+
+/// Additive column migrations for existing `human.db` databases created before lifecycle fields.
+pub const LIFECYCLE_MIGRATIONS: &[&str] = &[
+    "ALTER TABLE items ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'ACTIVE'",
+    "ALTER TABLE items ADD COLUMN created_at TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE items ADD COLUMN approved_at TEXT",
+    "ALTER TABLE items ADD COLUMN expires_at TEXT",
+    "ALTER TABLE items ADD COLUMN deleted_at TEXT",
+];

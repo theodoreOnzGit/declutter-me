@@ -3,10 +3,10 @@ use turso::{Builder, Connection, Database, Value};
 use crate::error::{CoreError, Result};
 use crate::model::{
     BlockState, Bucket, DayMode, DomainLens, EnergyLevel, FluidBlock, HardAnchor, ItemStatus,
-    NewItemInput, NodeKind, RawDump, StoredItem, TriageState,
+    LifecycleState, NewItemInput, NodeKind, RawDump, StoredItem, TriageState,
 };
 use crate::ports::Storage;
-use crate::schema::SCHEMA_SQL;
+use crate::schema::{LIFECYCLE_MIGRATIONS, SCHEMA_SQL};
 
 fn map_err(e: turso::Error) -> CoreError {
     CoreError::Storage(e.to_string())
@@ -23,9 +23,51 @@ impl TursoStorage {
         let db = Builder::new_local(path).build().await.map_err(map_err)?;
         let conn = db.connect().map_err(map_err)?;
         conn.execute_batch(SCHEMA_SQL).await.map_err(map_err)?;
+        // Apply additive lifecycle column migrations idempotently for pre-existing DBs.
+        for sql in LIFECYCLE_MIGRATIONS {
+            let _ = conn.execute(sql, ()).await;
+        }
         Ok(Self { _db: db, conn })
     }
 }
+
+fn row_to_stored_item(row: &turso::Row) -> Result<StoredItem> {
+    let last_touched: String = row.get(15).map_err(map_err)?;
+    let created_raw: String = row.get(17).map_err(map_err)?;
+    let created_at = if created_raw.is_empty() {
+        last_touched.clone()
+    } else {
+        created_raw
+    };
+    Ok(StoredItem {
+        id: row.get(0).map_err(map_err)?,
+        title: row.get(1).map_err(map_err)?,
+        bucket: Bucket::from_db(&row.get::<String>(2).map_err(map_err)?),
+        domain_lens: DomainLens::from_db(&row.get::<String>(3).map_err(map_err)?),
+        node_kind: NodeKind::from_db(&row.get::<String>(4).map_err(map_err)?),
+        energy_req: EnergyLevel::from_db(&row.get::<String>(5).map_err(map_err)?),
+        importance: row.get::<i64>(6).map_err(map_err)? as i32,
+        pinned: row.get::<i64>(7).map_err(map_err)? != 0,
+        status: ItemStatus::from_db(&row.get::<String>(8).map_err(map_err)?),
+        waiting_on: row.get(9).map_err(map_err)?,
+        riskiest_bet: row.get(10).map_err(map_err)?,
+        breadcrumb: row.get(11).map_err(map_err)?,
+        workspace_ref: row.get(12).map_err(map_err)?,
+        due_at: row.get(13).map_err(map_err)?,
+        est_minutes: row.get::<i64>(14).map_err(map_err)? as i32,
+        last_touched_at: last_touched,
+        lifecycle_state: LifecycleState::from_db(&row.get::<String>(16).map_err(map_err)?),
+        created_at,
+        approved_at: row.get(18).map_err(map_err)?,
+        expires_at: row.get(19).map_err(map_err)?,
+        deleted_at: row.get(20).map_err(map_err)?,
+    })
+}
+
+const ITEM_SELECT_COLS: &str = "id, title, bucket, domain_lens, node_kind, energy_req, importance,
+    pinned, status, waiting_on, riskiest_bet, breadcrumb, workspace_ref,
+    due_at, est_minutes, last_touched_at, lifecycle_state, created_at,
+    approved_at, expires_at, deleted_at";
 
 #[async_trait::async_trait]
 impl Storage for TursoStorage {
@@ -125,11 +167,14 @@ impl Storage for TursoStorage {
         Ok(())
     }
 
-    async fn insert_item(
+    async fn insert_item_with_lifecycle(
         &self,
         input: &NewItemInput,
         status: ItemStatus,
+        lifecycle_state: LifecycleState,
         created_at: &str,
+        approved_at: Option<&str>,
+        expires_at: Option<&str>,
     ) -> Result<i64> {
         let importance = input.importance.clamp(1, 3);
         let est_minutes = input.est_minutes.clamp(10, 480);
@@ -139,8 +184,9 @@ impl Storage for TursoStorage {
                 "INSERT INTO items (
                     title, bucket, domain_lens, node_kind, energy_req, importance,
                     pinned, status, waiting_on, riskiest_bet, breadcrumb, workspace_ref,
-                    due_at, est_minutes, last_touched_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    due_at, est_minutes, last_touched_at, lifecycle_state, created_at,
+                    approved_at, expires_at, deleted_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, NULL)",
                 vec![
                     Value::Text(input.title.trim().to_string()),
                     Value::Text(input.bucket.as_str().to_string()),
@@ -157,6 +203,10 @@ impl Storage for TursoStorage {
                     opt_text(&input.due_at),
                     Value::Integer(est_minutes as i64),
                     Value::Text(created_at.to_string()),
+                    Value::Text(lifecycle_state.as_str().to_string()),
+                    Value::Text(created_at.to_string()),
+                    opt_str(approved_at),
+                    opt_str(expires_at),
                 ],
             )
             .await
@@ -167,7 +217,10 @@ impl Storage for TursoStorage {
     async fn count_items(&self) -> Result<i64> {
         let mut rows = self
             .conn
-            .query("SELECT COUNT(*) FROM items", ())
+            .query(
+                "SELECT COUNT(*) FROM items WHERE lifecycle_state != 'RECYCLE_BIN'",
+                (),
+            )
             .await
             .map_err(map_err)?;
         if let Some(row) = rows.next().await.map_err(map_err)? {
@@ -176,40 +229,33 @@ impl Storage for TursoStorage {
         Ok(0)
     }
 
+    async fn get_item(&self, item_id: i64) -> Result<Option<StoredItem>> {
+        let sql = format!("SELECT {ITEM_SELECT_COLS} FROM items WHERE id = ?1");
+        let mut rows = self.conn.query(&sql, [item_id]).await.map_err(map_err)?;
+        let Some(row) = rows.next().await.map_err(map_err)? else {
+            return Ok(None);
+        };
+        Ok(Some(row_to_stored_item(&row)?))
+    }
+
     async fn list_non_done_items(&self) -> Result<Vec<StoredItem>> {
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT id, title, bucket, domain_lens, node_kind, energy_req, importance,
-                        pinned, status, waiting_on, riskiest_bet, breadcrumb, workspace_ref,
-                        due_at, est_minutes, last_touched_at
-                 FROM items
-                 WHERE status != 'DONE'
-                 ORDER BY id ASC",
-                (),
-            )
-            .await
-            .map_err(map_err)?;
+        let sql = format!(
+            "SELECT {ITEM_SELECT_COLS} FROM items WHERE status != 'DONE' AND lifecycle_state != 'RECYCLE_BIN' ORDER BY id ASC"
+        );
+        let mut rows = self.conn.query(&sql, ()).await.map_err(map_err)?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().await.map_err(map_err)? {
-            out.push(StoredItem {
-                id: row.get(0).map_err(map_err)?,
-                title: row.get(1).map_err(map_err)?,
-                bucket: Bucket::from_db(&row.get::<String>(2).map_err(map_err)?),
-                domain_lens: DomainLens::from_db(&row.get::<String>(3).map_err(map_err)?),
-                node_kind: NodeKind::from_db(&row.get::<String>(4).map_err(map_err)?),
-                energy_req: EnergyLevel::from_db(&row.get::<String>(5).map_err(map_err)?),
-                importance: row.get::<i64>(6).map_err(map_err)? as i32,
-                pinned: row.get::<i64>(7).map_err(map_err)? != 0,
-                status: ItemStatus::from_db(&row.get::<String>(8).map_err(map_err)?),
-                waiting_on: row.get(9).map_err(map_err)?,
-                riskiest_bet: row.get(10).map_err(map_err)?,
-                breadcrumb: row.get(11).map_err(map_err)?,
-                workspace_ref: row.get(12).map_err(map_err)?,
-                due_at: row.get(13).map_err(map_err)?,
-                est_minutes: row.get::<i64>(14).map_err(map_err)? as i32,
-                last_touched_at: row.get(15).map_err(map_err)?,
-            });
+            out.push(row_to_stored_item(&row)?);
+        }
+        Ok(out)
+    }
+
+    async fn list_all_items(&self) -> Result<Vec<StoredItem>> {
+        let sql = format!("SELECT {ITEM_SELECT_COLS} FROM items ORDER BY id ASC");
+        let mut rows = self.conn.query(&sql, ()).await.map_err(map_err)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.map_err(map_err)? {
+            out.push(row_to_stored_item(&row)?);
         }
         Ok(out)
     }
@@ -246,6 +292,55 @@ impl Storage for TursoStorage {
             .await
             .map_err(map_err)?;
         Ok(updated > 0)
+    }
+
+    async fn update_item_lifecycle(
+        &self,
+        item_id: i64,
+        lifecycle_state: LifecycleState,
+        approved_at: Option<&str>,
+        expires_at: Option<&str>,
+        deleted_at: Option<&str>,
+        touched_at: &str,
+    ) -> Result<bool> {
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE items
+                 SET lifecycle_state = ?1, approved_at = ?2, expires_at = ?3, deleted_at = ?4, last_touched_at = ?5
+                 WHERE id = ?6",
+                vec![
+                    Value::Text(lifecycle_state.as_str().to_string()),
+                    opt_str(approved_at),
+                    opt_str(expires_at),
+                    opt_str(deleted_at),
+                    Value::Text(touched_at.to_string()),
+                    Value::Integer(item_id),
+                ],
+            )
+            .await
+            .map_err(map_err)?;
+        Ok(updated > 0)
+    }
+
+    async fn hard_delete_items(&self, item_ids: &[i64]) -> Result<u64> {
+        let mut deleted = 0u64;
+        for &id in item_ids {
+            self.conn
+                .execute("DELETE FROM fluid_blocks WHERE item_id = ?1", [id])
+                .await
+                .map_err(map_err)?;
+            self.conn
+                .execute("UPDATE raw_dumps SET linked_item = NULL WHERE linked_item = ?1", [id])
+                .await
+                .map_err(map_err)?;
+            deleted += self
+                .conn
+                .execute("DELETE FROM items WHERE id = ?1", [id])
+                .await
+                .map_err(map_err)?;
+        }
+        Ok(deleted)
     }
 
     async fn load_daily_state(&self, date: &str) -> Result<(DayMode, EnergyLevel, bool)> {
@@ -442,6 +537,13 @@ fn opt_text(v: &Option<String>) -> Value {
         .map(ToOwned::to_owned)
     {
         Some(s) => Value::Text(s),
+        None => Value::Null,
+    }
+}
+
+fn opt_str(v: Option<&str>) -> Value {
+    match v.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Value::Text(s.to_string()),
         None => Value::Null,
     }
 }

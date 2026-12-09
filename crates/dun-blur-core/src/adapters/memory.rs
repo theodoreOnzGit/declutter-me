@@ -3,8 +3,8 @@ use std::sync::Mutex;
 
 use crate::error::{CoreError, Result};
 use crate::model::{
-    BlockState, DayMode, EnergyLevel, FluidBlock, HardAnchor, ItemStatus, NewItemInput, RawDump,
-    StoredItem, TriageState,
+    BlockState, DayMode, EnergyLevel, FluidBlock, HardAnchor, ItemStatus, LifecycleState,
+    NewItemInput, RawDump, StoredItem, TriageState,
 };
 use crate::ports::Storage;
 
@@ -96,11 +96,14 @@ impl Storage for InMemoryStorage {
         Ok(())
     }
 
-    async fn insert_item(
+    async fn insert_item_with_lifecycle(
         &self,
         input: &NewItemInput,
         status: ItemStatus,
+        lifecycle_state: LifecycleState,
         created_at: &str,
+        approved_at: Option<&str>,
+        expires_at: Option<&str>,
     ) -> Result<i64> {
         let mut s = self.lock()?;
         s.next_item_id += 1;
@@ -122,22 +125,40 @@ impl Storage for InMemoryStorage {
             due_at: clean_opt(&input.due_at),
             est_minutes: input.est_minutes.clamp(10, 480),
             last_touched_at: created_at.to_string(),
+            lifecycle_state,
+            created_at: created_at.to_string(),
+            approved_at: approved_at.map(ToOwned::to_owned),
+            expires_at: expires_at.map(ToOwned::to_owned),
+            deleted_at: None,
         });
         Ok(id)
     }
 
     async fn count_items(&self) -> Result<i64> {
         let s = self.lock()?;
-        Ok(s.items.len() as i64)
+        Ok(s.items
+            .iter()
+            .filter(|i| i.lifecycle_state != LifecycleState::RecycleBin)
+            .count() as i64)
+    }
+
+    async fn get_item(&self, item_id: i64) -> Result<Option<StoredItem>> {
+        let s = self.lock()?;
+        Ok(s.items.iter().find(|i| i.id == item_id).cloned())
     }
 
     async fn list_non_done_items(&self) -> Result<Vec<StoredItem>> {
         let s = self.lock()?;
         Ok(s.items
             .iter()
-            .filter(|i| i.status != ItemStatus::Done)
+            .filter(|i| i.status != ItemStatus::Done && i.lifecycle_state != LifecycleState::RecycleBin)
             .cloned()
             .collect())
+    }
+
+    async fn list_all_items(&self) -> Result<Vec<StoredItem>> {
+        let s = self.lock()?;
+        Ok(s.items.clone())
     }
 
     async fn update_item_breadcrumb(
@@ -168,6 +189,38 @@ impl Storage for InMemoryStorage {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    async fn update_item_lifecycle(
+        &self,
+        item_id: i64,
+        lifecycle_state: LifecycleState,
+        approved_at: Option<&str>,
+        expires_at: Option<&str>,
+        deleted_at: Option<&str>,
+        touched_at: &str,
+    ) -> Result<bool> {
+        let mut s = self.lock()?;
+        if let Some(item) = s.items.iter_mut().find(|i| i.id == item_id) {
+            item.lifecycle_state = lifecycle_state;
+            item.approved_at = approved_at.map(ToOwned::to_owned);
+            item.expires_at = expires_at.map(ToOwned::to_owned);
+            item.deleted_at = deleted_at.map(ToOwned::to_owned);
+            item.last_touched_at = touched_at.to_string();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn hard_delete_items(&self, item_ids: &[i64]) -> Result<u64> {
+        if item_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut s = self.lock()?;
+        let before = s.items.len();
+        s.items.retain(|i| !item_ids.contains(&i.id));
+        s.fluid_blocks.retain(|b| !item_ids.contains(&b.item_id));
+        Ok((before - s.items.len()) as u64)
     }
 
     async fn load_daily_state(&self, date: &str) -> Result<(DayMode, EnergyLevel, bool)> {

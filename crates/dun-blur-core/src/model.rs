@@ -236,6 +236,70 @@ pub struct RawDump {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LifecycleState {
+    Unreviewed,
+    Active,
+    Permanent,
+    RecycleBin,
+}
+
+impl LifecycleState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LifecycleState::Unreviewed => "UNREVIEWED",
+            LifecycleState::Active => "ACTIVE",
+            LifecycleState::Permanent => "PERMANENT",
+            LifecycleState::RecycleBin => "RECYCLE_BIN",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s.to_ascii_uppercase().as_str() {
+            "UNREVIEWED" => LifecycleState::Unreviewed,
+            "PERMANENT" => LifecycleState::Permanent,
+            "RECYCLE_BIN" => LifecycleState::RecycleBin,
+            _ => LifecycleState::Active,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RetentionChoice {
+    Delete,
+    Defer60Days,
+    Defer2Years,
+    MakePermanent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DecayReviewKind {
+    Unreviewed7Day,
+    ActiveExpired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecayReviewPrompt {
+    pub item_id: i64,
+    pub title: String,
+    pub kind: DecayReviewKind,
+    pub age_days: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SweepReport {
+    pub due_reviews: Vec<DecayReviewPrompt>,
+    pub purged_item_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecycleBinEntry {
+    pub item_id: i64,
+    pub title: String,
+    pub deleted_at: String,
+    pub days_remaining: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
     pub id: i64,
@@ -254,6 +318,11 @@ pub struct Item {
     pub due_at: Option<String>,
     pub est_minutes: i32,
     pub last_touched_at: String,
+    pub lifecycle_state: LifecycleState,
+    pub created_at: String,
+    pub approved_at: Option<String>,
+    pub expires_at: Option<String>,
+    pub deleted_at: Option<String>,
     /// Visual contrast factor (1.0 = fresh, down to 0.35 = neglected fade)
     pub freshness: f32,
 }
@@ -333,6 +402,11 @@ pub struct StoredItem {
     pub due_at: Option<String>,
     pub est_minutes: i32,
     pub last_touched_at: String,
+    pub lifecycle_state: LifecycleState,
+    pub created_at: String,
+    pub approved_at: Option<String>,
+    pub expires_at: Option<String>,
+    pub deleted_at: Option<String>,
 }
 
 impl StoredItem {
@@ -354,6 +428,11 @@ impl StoredItem {
             due_at: self.due_at,
             est_minutes: self.est_minutes,
             last_touched_at: self.last_touched_at,
+            lifecycle_state: self.lifecycle_state,
+            created_at: self.created_at,
+            approved_at: self.approved_at,
+            expires_at: self.expires_at,
+            deleted_at: self.deleted_at,
             freshness,
         }
     }

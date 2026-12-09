@@ -1,32 +1,65 @@
 pub mod adapters;
 pub mod engine;
 pub mod error;
+pub mod intake;
 pub mod model;
 pub mod ports;
 pub mod schema;
+pub mod search;
 
 pub use adapters::InMemoryStorage;
 #[cfg(feature = "turso-storage")]
 pub use adapters::TursoStorage;
 #[cfg(feature = "turso-storage")]
 pub use engine::TursoEngine;
-pub use engine::{Engine, compute_freshness};
+pub use engine::{
+    DEFAULT_RETENTION_DAYS, Engine, LONG_DEFER_DAYS, RECYCLE_BIN_PURGE_DAYS,
+    UNREVIEWED_CHECK_DAYS, compute_freshness,
+};
 pub use error::{CoreError, Result};
+pub use intake::{
+    AttachmentRef, ClarificationAnswer, ClarificationQuestion, IntakeBundle, NodePlacement,
+    TriageOutcome,
+};
 pub use model::{
-    BlockState, Bucket, DayMode, DeskSnapshot, DomainLens, EnergyLevel, FluidBlock, HardAnchor,
-    Item, ItemStatus, NewItemInput, NodeKind, RawDump, StoredItem, TimelineBlock, TimelineKind,
-    TriageState,
+    BlockState, Bucket, DayMode, DecayReviewKind, DecayReviewPrompt, DeskSnapshot, DomainLens,
+    EnergyLevel, FluidBlock, HardAnchor, Item, ItemStatus, LifecycleState, NewItemInput, NodeKind,
+    RawDump, RecycleBinEntry, RetentionChoice, StoredItem, SweepReport, TimelineBlock,
+    TimelineKind, TriageState,
 };
 pub use ports::{
     Clock, FixedClock, LlmEngine, LlmMessage, LlmRequest, LlmResponse, LlmRole, MockLlmEngine,
     NoopLlmEngine, Storage, SystemClock,
 };
+pub use search::{SearchHit, SearchHitKind, fuzzy_score};
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
+    use std::sync::{Arc, Mutex};
+
+    use jiff::{Span, Timestamp};
 
     use super::*;
+
+    /// Mutable clock for advancing time deterministically through 7d / 60d / 30d lifecycle tests.
+    #[derive(Clone)]
+    struct TestClock(Arc<Mutex<Timestamp>>);
+
+    impl TestClock {
+        fn new(iso: &str) -> Self {
+            Self(Arc::new(Mutex::new(iso.parse().unwrap())))
+        }
+        fn advance_days(&self, days: i64) {
+            let mut g = self.0.lock().unwrap();
+            *g = g.checked_add(Span::new().hours(days * 24)).unwrap();
+        }
+    }
+
+    impl Clock for TestClock {
+        fn now(&self) -> Timestamp {
+            *self.0.lock().unwrap()
+        }
+    }
 
     #[tokio::test]
     async fn memory_capture_and_decision_threshold_work() {
@@ -91,9 +124,8 @@ mod tests {
     #[test]
     fn natural_neglect_decay_rules_are_deterministic() {
         let t0: Timestamp = "2026-12-01T00:00:00Z".parse().unwrap();
-        let t7: Timestamp = "2026-12-08T00:00:00Z".parse().unwrap(); // +7 days
+        let t7: Timestamp = "2026-12-08T00:00:00Z".parse().unwrap();
 
-        // BET decays completely to 0.35 floor in 7 days
         let bet = compute_freshness(
             t7,
             &t0.to_string(),
@@ -105,7 +137,6 @@ mod tests {
         );
         assert!((bet - 0.35).abs() < 0.01);
 
-        // MAKER decays at half speed (14-day window -> ~0.675 after 7 days)
         let maker = compute_freshness(
             t7,
             &t0.to_string(),
@@ -117,7 +148,6 @@ mod tests {
         );
         assert!((maker - 0.675).abs() < 0.01);
 
-        // EVIDENCE never decays
         let evidence = compute_freshness(
             t7,
             &t0.to_string(),
@@ -129,7 +159,6 @@ mod tests {
         );
         assert_eq!(evidence, 1.0);
 
-        // Off-duty bucket freezes decay
         let off_duty = compute_freshness(
             t7,
             &t0.to_string(),
@@ -144,7 +173,6 @@ mod tests {
 
     #[tokio::test]
     async fn optional_llm_triage_works_with_mock_and_noop() {
-        // Zero-AI default returns None gracefully
         let noop_engine = Engine::with_storage(InMemoryStorage::new());
         let dump_id = noop_engine.capture_raw("Investigate Turso sync").await.unwrap();
         let suggestion = noop_engine
@@ -153,7 +181,6 @@ mod tests {
             .unwrap();
         assert_eq!(suggestion, None);
 
-        // Mock LLM returns deterministic classification
         let llm_engine = Engine::new(
             InMemoryStorage::new(),
             MockLlmEngine::new("Research"),
@@ -167,6 +194,135 @@ mod tests {
         assert_eq!(suggestion2.as_deref(), Some("Research"));
     }
 
+    #[tokio::test]
+    async fn intake_auto_create_passive_approval_and_decay_lifecycle_work() {
+        let clock = TestClock::new("2026-12-01T09:00:00Z");
+        let engine = Engine::new(InMemoryStorage::new(), NoopLlmEngine, clock.clone());
+
+        // 1. Ambiguous prompt -> returns 2 MCQ clarification questions
+        let ambiguous = IntakeBundle {
+            text: Some("Think about next quarter".into()),
+            attachments: vec![],
+            scoped_parent_id: None,
+            vault_profile: "work".into(),
+        };
+        let outcome = engine.submit_intake(&ambiguous, &[]).await.unwrap();
+        match outcome {
+            TriageOutcome::NeedsClarification { questions } => {
+                assert_eq!(questions.len(), 2);
+                assert!(questions[0].allow_other);
+            }
+            _ => panic!("expected clarification MCQ for ambiguous intake"),
+        }
+
+        // 2. Answering MCQ immediately auto-creates node in UNREVIEWED state
+        let answers = vec![
+            ClarificationAnswer {
+                question_id: "area".into(),
+                selected: "Deep Work".into(),
+            },
+            ClarificationAnswer {
+                question_id: "placement".into(),
+                selected: "Today's Desk".into(),
+            },
+        ];
+        let created = engine.submit_intake(&ambiguous, &answers).await.unwrap();
+        let item_id = match created {
+            TriageOutcome::AutoCreated {
+                item_id,
+                lifecycle_state,
+                domain_lens,
+                ..
+            } => {
+                assert_eq!(lifecycle_state, LifecycleState::Unreviewed);
+                assert_eq!(domain_lens, DomainLens::Maker);
+                item_id
+            }
+            _ => panic!("expected AutoCreated outcome"),
+        };
+
+        // 3. Also auto-create a second UNREVIEWED node with a clear keyword (no MCQ needed)
+        let clear = IntakeBundle {
+            text: Some("Benchmark Rust fuzzy matcher".into()),
+            attachments: vec![],
+            scoped_parent_id: None,
+            vault_profile: "work".into(),
+        };
+        let item2_id = match engine.submit_intake(&clear, &[]).await.unwrap() {
+            TriageOutcome::AutoCreated {
+                item_id,
+                lifecycle_state,
+                ..
+            } => {
+                assert_eq!(lifecycle_state, LifecycleState::Unreviewed);
+                item_id
+            }
+            _ => panic!("expected immediate AutoCreated for clear intent"),
+        };
+
+        // 4. Passive approval on viewing item_id -> transitions to ACTIVE (60d timer)
+        assert!(engine.on_open_node(item_id).await.unwrap());
+        assert!(!engine.on_open_node(item_id).await.unwrap()); // idempotent
+
+        // 5. Advance 8 days: item2_id triggers 7-day Unreviewed check; item_id is still fresh
+        clock.advance_days(8);
+        let sweep_8d = engine.run_decay_sweep().await.unwrap();
+        assert_eq!(sweep_8d.due_reviews.len(), 1);
+        assert_eq!(sweep_8d.due_reviews[0].item_id, item2_id);
+        assert_eq!(sweep_8d.due_reviews[0].kind, DecayReviewKind::Unreviewed7Day);
+
+        // User says "No" to item2_id -> moves to Recycle Bin
+        engine.resolve_unreviewed_check(item2_id, false).await.unwrap();
+        let bin = engine.list_recycle_bin().await.unwrap();
+        assert_eq!(bin.len(), 1);
+        assert_eq!(bin[0].item_id, item2_id);
+        assert_eq!(bin[0].days_remaining, 30);
+
+        // 6. Advance 31 days (total 39d): item2_id is hard-purged from Recycle Bin; item_id not yet 60d
+        clock.advance_days(31);
+        let sweep_39d = engine.run_decay_sweep().await.unwrap();
+        assert_eq!(sweep_39d.purged_item_ids, vec![item2_id]);
+        assert!(engine.list_recycle_bin().await.unwrap().is_empty());
+        assert!(sweep_39d.due_reviews.is_empty());
+
+        // 7. Advance 25 more days (total 64d): item_id triggers 60-day ActiveExpired check
+        clock.advance_days(25);
+        let sweep_64d = engine.run_decay_sweep().await.unwrap();
+        assert_eq!(sweep_64d.due_reviews.len(), 1);
+        assert_eq!(sweep_64d.due_reviews[0].item_id, item_id);
+        assert_eq!(sweep_64d.due_reviews[0].kind, DecayReviewKind::ActiveExpired);
+
+        // User chooses MakePermanent -> never expires again even 1000 days later
+        engine
+            .resolve_retention_check(item_id, RetentionChoice::MakePermanent)
+            .await
+            .unwrap();
+        clock.advance_days(1000);
+        let sweep_1064d = engine.run_decay_sweep().await.unwrap();
+        assert!(sweep_1064d.due_reviews.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fuzzy_search_matches_partials_and_typos_and_caps_results() {
+        let engine = Engine::with_storage(InMemoryStorage::new());
+        engine.seed_sample_day("2026-12-08").await.unwrap();
+        engine.capture_raw("Investigate Gruvbox palette contrast").await.unwrap();
+
+        // Partial substring match
+        let hits = engine.fuzzy_search("turso", 5).await.unwrap();
+        assert!(!hits.is_empty());
+        assert!(hits[0].title.contains("Turso"));
+
+        // Single-typo match ("grvbox" -> "Gruvbox")
+        let typo_hits = engine.fuzzy_search("grvbox", 5).await.unwrap();
+        assert_eq!(typo_hits.len(), 1);
+        assert_eq!(typo_hits[0].kind, SearchHitKind::RawNote);
+
+        // Respects cap
+        let capped = engine.fuzzy_search("a", 3).await.unwrap();
+        assert!(capped.len() <= 3);
+    }
+
     #[cfg(feature = "turso-storage")]
     #[tokio::test]
     async fn turso_adapter_end_to_end() {
@@ -176,5 +332,20 @@ mod tests {
         let snap = engine.get_desk_snapshot(today).await.unwrap();
         assert!(snap.top_three.len() <= 3);
         assert!(!snap.timeline.is_empty());
+
+        // Verify intake + passive approval + fuzzy search work over real Turso SQLite
+        let bundle = IntakeBundle {
+            text: Some("Refactor Turso lifecycle schema".into()),
+            attachments: vec![],
+            scoped_parent_id: None,
+            vault_profile: "work".into(),
+        };
+        let item_id = match engine.submit_intake(&bundle, &[]).await.unwrap() {
+            TriageOutcome::AutoCreated { item_id, .. } => item_id,
+            _ => panic!("expected AutoCreated"),
+        };
+        assert!(engine.on_open_node(item_id).await.unwrap());
+        let hits = engine.fuzzy_search("lifecycle", 5).await.unwrap();
+        assert!(!hits.is_empty());
     }
 }

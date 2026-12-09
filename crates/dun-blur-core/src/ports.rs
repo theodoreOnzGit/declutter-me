@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::model::{
-    BlockState, DayMode, EnergyLevel, FluidBlock, HardAnchor, ItemStatus, NewItemInput, RawDump,
-    StoredItem, TriageState,
+    BlockState, DayMode, EnergyLevel, FluidBlock, HardAnchor, ItemStatus, LifecycleState,
+    NewItemInput, RawDump, StoredItem, TriageState,
 };
 
 /// Persistence port for `human.db` state.
@@ -31,14 +31,20 @@ pub trait Storage: Send + Sync {
         linked_item: Option<i64>,
     ) -> Result<()>;
 
-    async fn insert_item(
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_item_with_lifecycle(
         &self,
         input: &NewItemInput,
         status: ItemStatus,
+        lifecycle_state: LifecycleState,
         created_at: &str,
+        approved_at: Option<&str>,
+        expires_at: Option<&str>,
     ) -> Result<i64>;
     async fn count_items(&self) -> Result<i64>;
+    async fn get_item(&self, item_id: i64) -> Result<Option<StoredItem>>;
     async fn list_non_done_items(&self) -> Result<Vec<StoredItem>>;
+    async fn list_all_items(&self) -> Result<Vec<StoredItem>>;
     async fn update_item_breadcrumb(
         &self,
         item_id: i64,
@@ -51,6 +57,16 @@ pub trait Storage: Send + Sync {
         status: ItemStatus,
         touched_at: &str,
     ) -> Result<bool>;
+    async fn update_item_lifecycle(
+        &self,
+        item_id: i64,
+        lifecycle_state: LifecycleState,
+        approved_at: Option<&str>,
+        expires_at: Option<&str>,
+        deleted_at: Option<&str>,
+        touched_at: &str,
+    ) -> Result<bool>;
+    async fn hard_delete_items(&self, item_ids: &[i64]) -> Result<u64>;
 
     async fn load_daily_state(&self, date: &str) -> Result<(DayMode, EnergyLevel, bool)>;
     async fn save_daily_state(

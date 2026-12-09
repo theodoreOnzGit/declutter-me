@@ -1,16 +1,39 @@
 use std::collections::HashMap;
 
-use jiff::Timestamp;
+use jiff::{Span, Timestamp};
 
 use crate::error::{CoreError, Result};
-use crate::model::{
-    BlockState, Bucket, DayMode, DeskSnapshot, DomainLens, EnergyLevel, HardAnchor, Item,
-    ItemStatus, NewItemInput, NodeKind, RawDump, TimelineBlock, TimelineKind, TriageState,
+use crate::intake::{
+    AttachmentRef, ClarificationAnswer, ClarificationQuestion, IntakeBundle, NodePlacement,
+    TriageOutcome,
 };
-use crate::ports::{Clock, LlmEngine, LlmMessage, LlmRequest, LlmRole, NoopLlmEngine, Storage, SystemClock};
+use crate::model::{
+    BlockState, Bucket, DayMode, DecayReviewKind, DecayReviewPrompt, DeskSnapshot, DomainLens,
+    EnergyLevel, HardAnchor, Item, ItemStatus, LifecycleState, NewItemInput, NodeKind, RawDump,
+    RecycleBinEntry, RetentionChoice, SweepReport, TimelineBlock, TimelineKind, TriageState,
+};
+use crate::ports::{
+    Clock, LlmEngine, LlmMessage, LlmRequest, LlmRole, NoopLlmEngine, Storage, SystemClock,
+};
+use crate::search::{SearchHit, SearchHitKind, fuzzy_score};
 
 #[cfg(feature = "turso-storage")]
 use crate::adapters::TursoStorage;
+
+pub const UNREVIEWED_CHECK_DAYS: i64 = 7;
+pub const DEFAULT_RETENTION_DAYS: i64 = 60;
+pub const LONG_DEFER_DAYS: i64 = 730;
+pub const RECYCLE_BIN_PURGE_DAYS: i64 = 30;
+
+fn add_days(ts: Timestamp, days: i64) -> Timestamp {
+    ts.checked_add(Span::new().hours(days * 24)).unwrap_or(ts)
+}
+
+fn elapsed_days(now: Timestamp, then_iso: &str) -> Option<i64> {
+    let then: Timestamp = then_iso.parse().ok()?;
+    let secs = now.as_second().saturating_sub(then.as_second());
+    Some(secs / 86_400)
+}
 
 /// Pure-Rust, platform-agnostic Personal Assistant engine (Hexagonal Core).
 ///
@@ -74,13 +97,15 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
         self.storage.insert_raw_dump(trimmed, &now).await
     }
 
-    /// Add a structured item into `items`.
+    /// Add a user-created structured item into `items` (starts `ACTIVE` with 60d retention,
+    /// or `PERMANENT` for `EVIDENCE` nodes).
     pub async fn add_item(&self, input: NewItemInput) -> Result<i64> {
         let trimmed = input.title.trim();
         if trimmed.is_empty() {
             return Err(CoreError::InvalidInput("item title cannot be empty".into()));
         }
-        let now = self.now_iso();
+        let now_ts = self.clock.now();
+        let now = now_ts.to_string();
         let status = if input
             .waiting_on
             .as_deref()
@@ -90,7 +115,467 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
         } else {
             ItemStatus::Active
         };
-        self.storage.insert_item(&input, status, &now).await
+        let (lifecycle_state, expires_at) = if input.node_kind == NodeKind::Evidence {
+            (LifecycleState::Permanent, None)
+        } else {
+            (
+                LifecycleState::Active,
+                Some(add_days(now_ts, DEFAULT_RETENTION_DAYS).to_string()),
+            )
+        };
+        self.storage
+            .insert_item_with_lifecycle(
+                &input,
+                status,
+                lifecycle_state,
+                &now,
+                Some(&now),
+                expires_at.as_deref(),
+            )
+            .await
+    }
+
+    /// Passive Approval Hook: viewing an `UNREVIEWED` node silently transitions it to `ACTIVE`
+    /// and starts its 60-day retention timer. Returns `true` if the node was passively approved.
+    pub async fn on_open_node(&self, item_id: i64) -> Result<bool> {
+        let Some(item) = self.storage.get_item(item_id).await? else {
+            return Err(CoreError::NotFound(format!("item {item_id}")));
+        };
+        if item.lifecycle_state != LifecycleState::Unreviewed {
+            return Ok(false);
+        }
+        let now_ts = self.clock.now();
+        let now = now_ts.to_string();
+        let expires = add_days(now_ts, DEFAULT_RETENTION_DAYS).to_string();
+        self.storage
+            .update_item_lifecycle(
+                item_id,
+                LifecycleState::Active,
+                Some(&now),
+                Some(&expires),
+                None,
+                &now,
+            )
+            .await?;
+        Ok(true)
+    }
+
+    /// Expiry & Sweep Worker (invoked on app launch / drawer open):
+    /// - Queues `UNREVIEWED` nodes older than 7 days for `"Is this still important?"`.
+    /// - Queues `ACTIVE` nodes past `expires_at` for 4-way retention check.
+    /// - Permanently purges `RECYCLE_BIN` nodes whose `deleted_at` is older than 30 days.
+    pub async fn run_decay_sweep(&self) -> Result<SweepReport> {
+        let now_ts = self.clock.now();
+        let all = self.storage.list_all_items().await?;
+        let mut due_reviews = Vec::new();
+        let mut to_purge = Vec::new();
+
+        for item in all {
+            match item.lifecycle_state {
+                LifecycleState::Unreviewed => {
+                    if let Some(age) = elapsed_days(now_ts, &item.created_at) {
+                        if age >= UNREVIEWED_CHECK_DAYS {
+                            due_reviews.push(DecayReviewPrompt {
+                                item_id: item.id,
+                                title: item.title,
+                                kind: DecayReviewKind::Unreviewed7Day,
+                                age_days: age,
+                            });
+                        }
+                    }
+                }
+                LifecycleState::Active => {
+                    if item.status == ItemStatus::Done || item.node_kind == NodeKind::Evidence {
+                        continue;
+                    }
+                    if let Some(exp_str) = item.expires_at.as_deref() {
+                        if let Ok(exp_ts) = exp_str.parse::<Timestamp>() {
+                            if now_ts >= exp_ts {
+                                let age = elapsed_days(
+                                    now_ts,
+                                    item.approved_at.as_deref().unwrap_or(&item.created_at),
+                                )
+                                .unwrap_or(DEFAULT_RETENTION_DAYS);
+                                due_reviews.push(DecayReviewPrompt {
+                                    item_id: item.id,
+                                    title: item.title,
+                                    kind: DecayReviewKind::ActiveExpired,
+                                    age_days: age,
+                                });
+                            }
+                        }
+                    }
+                }
+                LifecycleState::Permanent => {}
+                LifecycleState::RecycleBin => {
+                    if let Some(del_str) = item.deleted_at.as_deref() {
+                        if let Some(age) = elapsed_days(now_ts, del_str) {
+                            if age >= RECYCLE_BIN_PURGE_DAYS {
+                                to_purge.push(item.id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !to_purge.is_empty() {
+            self.storage.hard_delete_items(&to_purge).await?;
+        }
+
+        Ok(SweepReport {
+            due_reviews,
+            purged_item_ids: to_purge,
+        })
+    }
+
+    /// Resolve a 7-day `"Is this still important?"` check on an `UNREVIEWED` node.
+    pub async fn resolve_unreviewed_check(&self, item_id: i64, still_important: bool) -> Result<()> {
+        let now_ts = self.clock.now();
+        let now = now_ts.to_string();
+        let updated = if still_important {
+            let expires = add_days(now_ts, DEFAULT_RETENTION_DAYS).to_string();
+            self.storage
+                .update_item_lifecycle(
+                    item_id,
+                    LifecycleState::Active,
+                    Some(&now),
+                    Some(&expires),
+                    None,
+                    &now,
+                )
+                .await?
+        } else {
+            self.storage
+                .update_item_lifecycle(
+                    item_id,
+                    LifecycleState::RecycleBin,
+                    None,
+                    None,
+                    Some(&now),
+                    &now,
+                )
+                .await?
+        };
+        if !updated {
+            return Err(CoreError::NotFound(format!("item {item_id}")));
+        }
+        Ok(())
+    }
+
+    /// Resolve a 60-day retention check on an `ACTIVE` node.
+    pub async fn resolve_retention_check(&self, item_id: i64, choice: RetentionChoice) -> Result<()> {
+        let Some(item) = self.storage.get_item(item_id).await? else {
+            return Err(CoreError::NotFound(format!("item {item_id}")));
+        };
+        let now_ts = self.clock.now();
+        let now = now_ts.to_string();
+        let approved = item.approved_at.as_deref().unwrap_or(&now);
+
+        match choice {
+            RetentionChoice::Delete => {
+                self.storage
+                    .update_item_lifecycle(
+                        item_id,
+                        LifecycleState::RecycleBin,
+                        item.approved_at.as_deref(),
+                        None,
+                        Some(&now),
+                        &now,
+                    )
+                    .await?;
+            }
+            RetentionChoice::Defer60Days => {
+                let expires = add_days(now_ts, DEFAULT_RETENTION_DAYS).to_string();
+                self.storage
+                    .update_item_lifecycle(
+                        item_id,
+                        LifecycleState::Active,
+                        Some(approved),
+                        Some(&expires),
+                        None,
+                        &now,
+                    )
+                    .await?;
+            }
+            RetentionChoice::Defer2Years => {
+                let expires = add_days(now_ts, LONG_DEFER_DAYS).to_string();
+                self.storage
+                    .update_item_lifecycle(
+                        item_id,
+                        LifecycleState::Active,
+                        Some(approved),
+                        Some(&expires),
+                        None,
+                        &now,
+                    )
+                    .await?;
+            }
+            RetentionChoice::MakePermanent => {
+                self.storage
+                    .update_item_lifecycle(
+                        item_id,
+                        LifecycleState::Permanent,
+                        Some(approved),
+                        None,
+                        None,
+                        &now,
+                    )
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// List soft-deleted items currently in the Recycle Bin with remaining days until purge.
+    pub async fn list_recycle_bin(&self) -> Result<Vec<RecycleBinEntry>> {
+        let now_ts = self.clock.now();
+        let all = self.storage.list_all_items().await?;
+        let mut out = Vec::new();
+        for item in all {
+            if item.lifecycle_state == LifecycleState::RecycleBin {
+                let del_at = item.deleted_at.unwrap_or_else(|| item.last_touched_at.clone());
+                let elapsed = elapsed_days(now_ts, &del_at).unwrap_or(0);
+                let remaining = (RECYCLE_BIN_PURGE_DAYS - elapsed).max(0);
+                out.push(RecycleBinEntry {
+                    item_id: item.id,
+                    title: item.title,
+                    deleted_at: del_at,
+                    days_remaining: remaining,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Restore a soft-deleted node from the Recycle Bin back to `ACTIVE` with a fresh 60d timer.
+    pub async fn restore_from_recycle_bin(&self, item_id: i64) -> Result<()> {
+        let now_ts = self.clock.now();
+        let now = now_ts.to_string();
+        let expires = add_days(now_ts, DEFAULT_RETENTION_DAYS).to_string();
+        let updated = self
+            .storage
+            .update_item_lifecycle(
+                item_id,
+                LifecycleState::Active,
+                Some(&now),
+                Some(&expires),
+                None,
+                &now,
+            )
+            .await?;
+        if !updated {
+            return Err(CoreError::NotFound(format!("item {item_id}")));
+        }
+        Ok(())
+    }
+
+    /// Permanently purge all items currently in the Recycle Bin. Returns purged item IDs.
+    pub async fn empty_recycle_bin(&self) -> Result<Vec<i64>> {
+        let all = self.storage.list_all_items().await?;
+        let ids: Vec<i64> = all
+            .into_iter()
+            .filter(|i| i.lifecycle_state == LifecycleState::RecycleBin)
+            .map(|i| i.id)
+            .collect();
+        if !ids.is_empty() {
+            self.storage.hard_delete_items(&ids).await?;
+        }
+        Ok(ids)
+    }
+
+    /// UI-agnostic Auto-Create intake pipeline (`IntakeBundle` → optional MCQ → `UNREVIEWED` node).
+    ///
+    /// Works deterministically with zero LLM (and ready to incorporate `LlmEngine` later).
+    pub async fn submit_intake(
+        &self,
+        bundle: &IntakeBundle,
+        answers: &[ClarificationAnswer],
+    ) -> Result<TriageOutcome> {
+        let raw_text = extract_intake_text(bundle)?;
+        let lower = raw_text.to_ascii_lowercase();
+
+        // Check if we already have clear placement context (scoped parent, explicit answer, or strong keyword)
+        let answer_map: HashMap<&str, &str> = answers
+            .iter()
+            .map(|a| (a.question_id.as_str(), a.selected.as_str()))
+            .collect();
+
+        let inferred_lens = infer_lens_from_text(&lower);
+        let is_ambiguous =
+            bundle.scoped_parent_id.is_none() && answers.is_empty() && inferred_lens.is_none();
+
+        if is_ambiguous {
+            let default_area = if bundle.vault_profile.eq_ignore_ascii_case("home") {
+                vec![
+                    "Family".into(),
+                    "Personal project".into(),
+                    "Friends".into(),
+                ]
+            } else {
+                vec![
+                    "Deep Work".into(),
+                    "Office / Admin".into(),
+                    "Experiment".into(),
+                ]
+            };
+            return Ok(TriageOutcome::NeedsClarification {
+                questions: vec![
+                    ClarificationQuestion {
+                        id: "area".into(),
+                        prompt: "Where does this belong?".into(),
+                        options: default_area,
+                        allow_other: true,
+                    },
+                    ClarificationQuestion {
+                        id: "placement".into(),
+                        prompt: "How soon should this surface?".into(),
+                        options: vec![
+                            "Today's Desk".into(),
+                            "Keep on Map".into(),
+                            "Park in Vault".into(),
+                        ],
+                        allow_other: false,
+                    },
+                ],
+            });
+        }
+
+        // Resolve bucket (strictly respecting vault_profile boundary)
+        let bucket = if bundle.vault_profile.eq_ignore_ascii_case("home") {
+            match answer_map.get("area").copied() {
+                Some("Friends") => Bucket::Friends,
+                Some("Personal project") => Bucket::Passion,
+                _ => Bucket::Family,
+            }
+        } else {
+            match answer_map.get("area").copied() {
+                Some("Experiment") => Bucket::Passion,
+                _ => Bucket::Work,
+            }
+        };
+
+        let domain_lens = match answer_map.get("area").copied() {
+            Some("Deep Work") | Some("Personal project") => DomainLens::Maker,
+            Some("Experiment") => DomainLens::Bet,
+            Some("Office / Admin") | Some("Family") | Some("Friends") => DomainLens::Manager,
+            _ => inferred_lens.unwrap_or(DomainLens::Manager),
+        };
+
+        let placement = match answer_map.get("placement").copied() {
+            Some("Today's Desk") => NodePlacement::Desk,
+            Some("Park in Vault") => NodePlacement::Vault,
+            _ => NodePlacement::MapOnly,
+        };
+
+        let status = match placement {
+            NodePlacement::Vault => ItemStatus::Parked,
+            NodePlacement::Desk | NodePlacement::MapOnly => ItemStatus::Active,
+        };
+
+        let importance = match placement {
+            NodePlacement::Desk => 3,
+            NodePlacement::MapOnly => 2,
+            NodePlacement::Vault => 1,
+        };
+
+        let title = summarize_title(&raw_text);
+        let now = self.now_iso();
+        let input = NewItemInput {
+            title: title.clone(),
+            bucket,
+            domain_lens,
+            node_kind: NodeKind::Task,
+            energy_req: match domain_lens {
+                DomainLens::Maker => EnergyLevel::Deep,
+                DomainLens::Bet => EnergyLevel::Steady,
+                DomainLens::Manager => EnergyLevel::Steady,
+            },
+            importance,
+            pinned: placement == NodePlacement::Desk,
+            waiting_on: None,
+            riskiest_bet: None,
+            breadcrumb: None,
+            workspace_ref: None,
+            due_at: None,
+            est_minutes: match domain_lens {
+                DomainLens::Maker => 90,
+                DomainLens::Bet => 60,
+                DomainLens::Manager => 30,
+            },
+        };
+
+        // Decay by Default: auto-created nodes start in UNREVIEWED (7-day check, passive approval on view).
+        let item_id = self
+            .storage
+            .insert_item_with_lifecycle(
+                &input,
+                status,
+                LifecycleState::Unreviewed,
+                &now,
+                None,
+                None,
+            )
+            .await?;
+
+        Ok(TriageOutcome::AutoCreated {
+            item_id,
+            title,
+            bucket,
+            domain_lens,
+            placement,
+            lifecycle_state: LifecycleState::Unreviewed,
+        })
+    }
+
+    /// Fuzzy-find search across active items, vault items, and untriaged raw notes (capped 3–5 results).
+    pub async fn fuzzy_search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let cap = limit.clamp(1, 10);
+        let items = self.storage.list_non_done_items().await?;
+        let dumps = self.storage.list_untriaged_dumps().await?;
+        let mut hits = Vec::new();
+
+        for item in items {
+            let best_score = [
+                fuzzy_score(query, &item.title),
+                item.breadcrumb.as_deref().and_then(|b| fuzzy_score(query, b).map(|s| s - 25)),
+                item.workspace_ref.as_deref().and_then(|w| fuzzy_score(query, w).map(|s| s - 15)),
+            ]
+            .into_iter()
+            .flatten()
+            .max();
+
+            if let Some(score) = best_score {
+                let kind = if item.status == ItemStatus::Active {
+                    SearchHitKind::ActiveItem
+                } else {
+                    SearchHitKind::VaultItem
+                };
+                hits.push(SearchHit {
+                    kind,
+                    id: item.id,
+                    title: item.title,
+                    subtitle: item.breadcrumb,
+                    score,
+                });
+            }
+        }
+
+        for dump in dumps {
+            if let Some(score) = fuzzy_score(query, &dump.content) {
+                hits.push(SearchHit {
+                    kind: SearchHitKind::RawNote,
+                    id: dump.id,
+                    title: dump.content,
+                    subtitle: None,
+                    score: score - 10,
+                });
+            }
+        }
+
+        hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+        hits.truncate(cap);
+        Ok(hits)
     }
 
     /// Save a single-sentence breadcrumb when exiting Focus Mode.
@@ -719,4 +1204,72 @@ fn compute_open_gaps(day_start: i32, day_end: i32, busy: &mut Vec<(i32, i32)>) -
         gaps.push((cursor, day_end));
     }
     gaps
+}
+
+fn extract_intake_text(bundle: &IntakeBundle) -> Result<String> {
+    if let Some(t) = bundle.text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(t.to_string());
+    }
+    for att in &bundle.attachments {
+        match att {
+            AttachmentRef::Image { caption, uri, .. } => {
+                if let Some(c) = caption.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    return Ok(c.to_string());
+                }
+                if !uri.trim().is_empty() {
+                    return Ok(format!("Photo note ({uri})"));
+                }
+            }
+            AttachmentRef::File { name, .. } if !name.trim().is_empty() => {
+                return Ok(format!("Review file: {}", name.trim()));
+            }
+            AttachmentRef::ExternalSource {
+                provider,
+                snippet,
+                uri,
+            } => {
+                if let Some(s) = snippet.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    return Ok(s.to_string());
+                }
+                return Ok(format!("{provider}: {uri}"));
+            }
+            _ => {}
+        }
+    }
+    Err(CoreError::InvalidInput(
+        "intake bundle must contain text or at least one attachment".into(),
+    ))
+}
+
+fn infer_lens_from_text(lower: &str) -> Option<DomainLens> {
+    if ["refactor", "benchmark", "prototype", "code", "rust", "build", "debug", "repo"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        return Some(DomainLens::Maker);
+    }
+    if ["experiment", "hypothesis", "test with", "bet", "validate"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        return Some(DomainLens::Bet);
+    }
+    if ["email", "invoice", "budget", "meeting", "reply", "follow up", "schedule"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        return Some(DomainLens::Manager);
+    }
+    None
+}
+
+fn summarize_title(raw: &str) -> String {
+    let first_line = raw.lines().next().unwrap_or(raw).trim();
+    let mut chars = first_line.chars();
+    let short: String = chars.by_ref().take(72).collect();
+    if chars.next().is_some() {
+        format!("{short}…")
+    } else {
+        short
+    }
 }
