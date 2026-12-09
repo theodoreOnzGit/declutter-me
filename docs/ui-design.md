@@ -1,8 +1,8 @@
-# UI Design Document: declutter-me
+# UI Design Document: dun-blur
 
 **Scope:** Presentation layer across Linux (Ratatui), Android (Kotlin / Jetpack Compose), and iOS (Swift / SwiftUI).
 
-**Rule of Thumb:** Every client is a thin, stateless shell. It renders immutable state snapshots from `declutter-core` (via UniFFI on mobile) and forwards user actions back to Rust.
+**Rule of Thumb:** Every client is a thin, stateless shell. It renders immutable state snapshots from `dun-blur-core` (via UniFFI on mobile) and forwards user actions back to Rust.
 
 ---
 
@@ -20,7 +20,7 @@
 All three platforms implement the same five views, adapted to their native idioms.
 
 ### 2.1 Quick Capture (The Raw Sink)
-- **Trigger**: Global hotkey / CLI (`declutter add "thought"`) on Linux; 1-tap Glance (Android) or WidgetKit (iOS) home-screen widget; floating `+` button inside the app.
+- **Trigger**: Global hotkey / CLI (`dun-blur add "thought"`) on Linux; 1-tap Glance (Android) or WidgetKit (iOS) home-screen widget; floating `+` button inside the app.
 - **UI**: A single text input box with the keyboard immediately focused. No metadata fields.
 - **Action**: Pressing Enter / Submit calls `capture_raw(text)`, flashes a subtle confirmation, and immediately closes the sheet/widget.
 
@@ -30,7 +30,7 @@ Triggered once per day (or manually re-run). Designed to be completed in under 3
   - Auto-proposed Day Mode chip (`Work Day`, `Family Day`, `Holiday`, `Rest Day`) — tap to override.
   - Energy Selector: 3 large segmented buttons (`Deep`, `Steady`, `Low`).
 - **Proposed Timeline**:
-  - Shows today's `hard_anchors` (solid, locked) alongside `declutter-core`'s proposed `fluid_blocks` (dashed, ranked by Energy → Importance → Urgency).
+  - Shows today's `hard_anchors` (solid, locked) alongside `dun-blur-core`'s proposed `fluid_blocks` (dashed, ranked by Energy → Importance → Urgency).
 - **Propose & Veto Controls**:
   - Tap / Swipe Right → `ACCEPTED` (border turns solid).
   - Swipe Left / `X` → `VETOED` (block disappears; next ranked item can backfill).
@@ -55,7 +55,7 @@ Split into two clean zones (or toggleable tabs on smaller phone screens):
   Saving calls `save_breadcrumb(item_id, sentence)` and returns to the Active Desk.
 
 ### 2.5 Decision Needed (Triage Inbox)
-- **Visibility**: Hidden completely unless `declutter-core` flags a trigger (e.g., 3+ uncategorized `raw_dumps` have clustered, or a borderline semantic link needs a human tie-breaker).
+- **Visibility**: Hidden completely unless `dun-blur-core` flags a trigger (e.g., 3+ uncategorized `raw_dumps` have clustered, or a borderline semantic link needs a human tie-breaker).
 - **UI**: Swipeable card stack showing the raw dump + top 3 proposed categories/links. One tap to **Accept**, **Reassign**, or **Veto** (`TOMBSTONE`).
 
 ---
@@ -65,7 +65,7 @@ Split into two clean zones (or toggleable tabs on smaller phone screens):
 | Feature | Linux (Ratatui TUI) | Android (Kotlin + Compose) | iOS (Swift + SwiftUI) |
 | --- | --- | --- | --- |
 | **Navigation** | Vim-style keys (`j`/`k`, `a` accept, `x` veto, `c` capture, `1`–`4` Day Modes). | Bottom bar (Desk, Timeline, Vault) + Material 3 gestures. | Native `TabView` + SwiftUI swipe actions. |
-| **Quick Capture** | CLI subcommand (`declutter add "..."`) or `c` modal in TUI. | Jetpack Glance home-screen widget + Quick Settings Tile. | WidgetKit lock/home-screen widget + Action Button / Shortcut. |
+| **Quick Capture** | CLI subcommand (`dun-blur add "..."`) or `c` modal in TUI. | Jetpack Glance home-screen widget + Quick Settings Tile. | WidgetKit lock/home-screen widget + Action Button / Shortcut. |
 | **Vault Switching** | CLI flag (`--vault work`) or top-bar toggle. | Top-left Profile Pill (Work / Home) with subtle accent color shift. | Top-left Profile Pill (Work / Home) with subtle accent color shift. |
 | **Secret Storage** | Linux `secret-service` (passed to core at sync). | Android Keystore (encrypted prefs passed to core). | iOS Keychain (passed to core). |
 | **Background Sync** | `systemd` user timer or background daemon. | `WorkManager` periodic task (15–30 min `.ics` + `turso` sync). | `BGTaskScheduler` background app refresh. |
@@ -76,6 +76,6 @@ Split into two clean zones (or toggleable tabs on smaller phone screens):
 
 To keep all UI shells dead simple, clients never query SQLite or compute rankings. They follow a strict unidirectional loop:
 
-1. **Load**: Client (`declutter-tui`, Android `ViewModel`, iOS `ObservableObject`) calls `engine.get_desk_snapshot(date)` on a background thread.
-2. **Render**: `declutter-core` returns a flat, pre-sorted `DeskSnapshot` struct (active Day Mode, Top 3 cards, timeline blocks, collapsed vault count, pending decision count).
+1. **Load**: Client (`dun-blur-tui`, Android `ViewModel`, iOS `ObservableObject`) calls `engine.get_desk_snapshot(date)` on a background thread.
+2. **Render**: `dun-blur-core` returns a flat, pre-sorted `DeskSnapshot` struct (active Day Mode, Top 3 cards, timeline blocks, collapsed vault count, pending decision count).
 3. **Mutate**: User taps Accept/Veto or saves a breadcrumb → UI calls the single core / UniFFI method (`capture_raw`, `save_breadcrumb`, accept/veto) → Rust updates `human.db` → UI re-fetches `DeskSnapshot`.
