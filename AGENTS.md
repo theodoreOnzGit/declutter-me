@@ -19,3 +19,27 @@
 ## Hard Rules
 
 - **No monetization content**: Nothing about monetization, pricing, payments, Play Store fees, or IAPs may ever be added to the repository (code, docs, README, releases) or GitHub Issues.
+
+## UI & Cognitive Design Laws
+
+All UI and interaction changes must adhere to these principles:
+
+### Clarity & Cognitive Load
+- **Don't Make Me Think** *(Steve Krug)*: Every screen, button, and label must be self-evident in under a second; simplify any abbreviation or ambiguous icon.
+- **Speak the User's Language** *(Jakob Nielsen)*: Use plain, human words instead of internal jargon or schema names (e.g., never surface `est_minutes` or cryptic codes like `BET`).
+- **Hick's Law** *(William Edmund Hick & Ray Hyman)*: Decision time grows with choices—fewer visible options and controls create a calmer, faster interface.
+- **Miller's Law (Chunking)** *(George A. Miller)*: Working memory holds ~5–7 items; group information into small, distinct chunks (e.g., the 3+1 Desk grid).
+- **Recognition Over Recall** *(Jakob Nielsen)*: Surface needed context right where the user acts (e.g., single-sentence breadcrumbs) rather than making them remember.
+
+### Layout & Visual Hierarchy
+- **Progressive Disclosure** *(Jakob Nielsen)*: Show only essentials up front; tuck secondary navigation, settings, and metadata one layer deeper (e.g., inside the `☰` menu).
+- **Aesthetic & Minimalist Design** *(Jakob Nielsen)*: Remove any label, badge, or divider that does not earn its pixels.
+- **Law of Proximity** *(Gestalt Psychology — Max Wertheimer)*: Group related items via spacing and separate distinct ideas with whitespace instead of heavy borders or boxes.
+- **Clear Visual Hierarchy**: Use size, weight, and contrast to guide the eye in order (e.g., bold title → muted italic breadcrumb → faded vault preview).
+- **Jakob's Law** *(Jakob Nielsen)*: Rely on familiar conventions (`☰` menu, tapping cards to open) rather than inventing novel gestures.
+
+### Interaction & Ergonomics
+- **Fitts's Law** *(Paul Fitts)*: Larger, closer targets are faster to tap—make primary actions large (whole-card tap targets) and keep frequent actions within thumb reach.
+- **Clear Signifiers (Affordance)** *(Don Norman)*: Interactive controls must look tappable; drafts and disabled states must look visually distinct (e.g., dashed/low-opacity vs. solid).
+- **Visibility of System Status** *(Jakob Nielsen)*: Provide immediate, subtle feedback for every action (save confirmation, clear accepted/vetoed state change).
+- **Design for Forgiveness** *(Jakob Nielsen)*: Make accidental or destructive actions easy to undo (e.g., soft archive or Undo snackbar instead of silent permanent deletion).
