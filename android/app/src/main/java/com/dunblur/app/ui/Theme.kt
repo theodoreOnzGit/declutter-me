@@ -1,12 +1,16 @@
 package com.dunblur.app.ui
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.Color
+import com.dunblur.app.ThemePreference
 import com.dunblur.app.VaultProfile
 
-// Calm, zero-red-badge palette with subtle Work (slate-indigo) vs Home (sage-teal) accent shift.
+// Calm, zero-red-badge palettes with subtle Work (slate-indigo) vs Home (sage-teal) accent shift.
 private val WorkLightColors = lightColorScheme(
     primary = Color(0xFF3A5A78),
     onPrimary = Color(0xFFFFFFFF),
@@ -37,14 +41,59 @@ private val HomeLightColors = lightColorScheme(
     outline = Color(0xFFB5C4BE),
 )
 
+private val WorkDarkColors = darkColorScheme(
+    primary = Color(0xFF9AB8D6),
+    onPrimary = Color(0xFF0E2030),
+    primaryContainer = Color(0xFF243B52),
+    onPrimaryContainer = Color(0xFFDCE7F2),
+    secondary = Color(0xFF9EB0C0),
+    secondaryContainer = Color(0xFF232F3B),
+    surface = Color(0xFF12161B),
+    surfaceVariant = Color(0xFF1C222A),
+    background = Color(0xFF12161B),
+    onSurface = Color(0xFFE3E8EE),
+    onSurfaceVariant = Color(0xFF9AA5B1),
+    outline = Color(0xFF3D4854),
+)
+
+private val HomeDarkColors = darkColorScheme(
+    primary = Color(0xFF96C7B6),
+    onPrimary = Color(0xFF0E241C),
+    primaryContainer = Color(0xFF223D34),
+    onPrimaryContainer = Color(0xFFD9ECE4),
+    secondary = Color(0xFF9AB5AB),
+    secondaryContainer = Color(0xFF202E29),
+    surface = Color(0xFF111614),
+    surfaceVariant = Color(0xFF1B2320),
+    background = Color(0xFF111614),
+    onSurface = Color(0xFFE2EAE6),
+    onSurfaceVariant = Color(0xFF96A6A0),
+    outline = Color(0xFF3B4A44),
+)
+
 @Composable
 fun DunBlurTheme(
     profile: VaultProfile,
+    themePreference: ThemePreference,
+    onDarkThemeResolved: (Boolean) -> Unit = {},
     content: @Composable () -> Unit,
 ) {
-    val colors = when (profile) {
-        VaultProfile.WORK -> WorkLightColors
-        VaultProfile.HOME -> HomeLightColors
+    val systemDark = isSystemInDarkTheme()
+    val useDark = when (themePreference) {
+        ThemePreference.LIGHT -> false
+        ThemePreference.DARK -> true
+        ThemePreference.SYSTEM -> systemDark
+    }
+
+    LaunchedEffect(useDark) {
+        onDarkThemeResolved(useDark)
+    }
+
+    val colors = when {
+        useDark && profile == VaultProfile.WORK -> WorkDarkColors
+        useDark && profile == VaultProfile.HOME -> HomeDarkColors
+        profile == VaultProfile.WORK -> WorkLightColors
+        else -> HomeLightColors
     }
     MaterialTheme(
         colorScheme = colors,

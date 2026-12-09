@@ -13,3 +13,7 @@
 ## Issue Tracking
 
 - **GitHub Issues**: Use GitHub Issues (`gh issue`) to track design discovery, architecture, milestones, tasks, and bugs.
+
+## Hard Rules
+
+- **No monetization content**: Nothing about monetization, pricing, payments, Play Store fees, or IAPs may ever be added to the repository (code, docs, README, releases) or GitHub Issues.

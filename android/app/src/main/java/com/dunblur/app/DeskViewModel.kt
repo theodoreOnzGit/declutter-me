@@ -24,8 +24,15 @@ enum class VaultProfile(val label: String, val dbFileName: String) {
     HOME("Home", "home_human.db"),
 }
 
+enum class ThemePreference(val label: String) {
+    LIGHT("Light"),
+    DARK("Dark"),
+    SYSTEM("System"),
+}
+
 data class UiState(
     val profile: VaultProfile = VaultProfile.WORK,
+    val themePreference: ThemePreference = ThemePreference.LIGHT,
     val snapshot: FfiDeskSnapshot? = null,
     val focusedItem: FfiItem? = null,
     val showBriefing: Boolean = false,
@@ -44,6 +51,10 @@ class DeskViewModel(private val filesDirPath: String) : ViewModel() {
 
     init {
         openProfile(VaultProfile.WORK)
+    }
+
+    fun setThemePreference(pref: ThemePreference) {
+        _state.value = _state.value.copy(themePreference = pref)
     }
 
     fun switchProfile(profile: VaultProfile) {
@@ -82,7 +93,7 @@ class DeskViewModel(private val filesDirPath: String) : ViewModel() {
     }
 
     fun refresh() {
-        mutate(toast = null) { /* just re-fetch snapshot */ }
+        mutate(toast = null) { /* re-fetch snapshot */ }
     }
 
     fun captureRaw(text: String) {

@@ -11,28 +11,20 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Inbox
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.ViewAgenda
-import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -40,13 +32,11 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -56,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -68,17 +59,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dunblur.app.DeskViewModel
+import com.dunblur.app.ThemePreference
 import com.dunblur.app.VaultProfile
 import kotlinx.coroutines.delay
 import uniffi.dun_blur_ffi.FfiBucket
@@ -92,7 +85,7 @@ import uniffi.dun_blur_ffi.FfiTimelineBlock
 import uniffi.dun_blur_ffi.FfiTimelineKind
 import uniffi.dun_blur_ffi.FfiTriageState
 
-private enum class MainTab(val label: String) {
+private enum class Screen(val label: String) {
     DESK("Desk"),
     TIMELINE("Timeline"),
     VAULT("Vault"),
@@ -100,9 +93,13 @@ private enum class MainTab(val label: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DunBlurApp(viewModel: DeskViewModel) {
+fun DunBlurApp(
+    viewModel: DeskViewModel,
+    onSystemBarStyleChange: (Boolean) -> Unit = {},
+) {
     val ui by viewModel.state.collectAsState()
-    var currentTab by remember { mutableStateOf(MainTab.DESK) }
+    var currentScreen by remember { mutableStateOf(Screen.DESK) }
+    var showMainMenu by remember { mutableStateOf(false) }
     var showQuickCapture by remember { mutableStateOf(false) }
     var showDecisionSheet by remember { mutableStateOf(false) }
     var showAddItemDialog by remember { mutableStateOf(false) }
@@ -115,7 +112,11 @@ fun DunBlurApp(viewModel: DeskViewModel) {
         }
     }
 
-    DunBlurTheme(profile = ui.profile) {
+    DunBlurTheme(
+        profile = ui.profile,
+        themePreference = ui.themePreference,
+        onDarkThemeResolved = onSystemBarStyleChange,
+    ) {
         val focused = ui.focusedItem
         if (focused != null) {
             FocusModeScreen(
@@ -127,73 +128,35 @@ fun DunBlurApp(viewModel: DeskViewModel) {
             )
         } else {
             Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
                     TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                        ),
                         title = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                ProfilePill(
-                                    current = ui.profile,
-                                    onToggle = {
-                                        val next = if (ui.profile == VaultProfile.WORK) {
-                                            VaultProfile.HOME
-                                        } else {
-                                            VaultProfile.WORK
-                                        }
-                                        viewModel.switchProfile(next)
-                                    },
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Text(
-                                    text = "dun-blur",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            Text(
+                                text = when (currentScreen) {
+                                    Screen.DESK -> "dun-blur"
+                                    Screen.TIMELINE -> "Timeline"
+                                    Screen.VAULT -> "Vault"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                            )
                         },
                         actions = {
-                            val pendingCount = ui.snapshot?.pendingDecisions?.size ?: 0
-                            if (pendingCount > 0) {
-                                TextButton(onClick = { showDecisionSheet = true }) {
-                                    Text("Decide ($pendingCount)")
-                                }
-                            }
-                            IconButton(onClick = { viewModel.openBriefing() }) {
-                                Icon(Icons.Default.WbSunny, contentDescription = "Morning Briefing")
+                            IconButton(onClick = { showMainMenu = true }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Menu,
+                                    contentDescription = "Menu",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                         },
                     )
-                },
-                floatingActionButton = {
-                    FloatingActionButton(
-                        onClick = { showQuickCapture = true },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "Quick Capture")
-                    }
-                },
-                bottomBar = {
-                    NavigationBar {
-                        NavigationBarItem(
-                            selected = currentTab == MainTab.DESK,
-                            onClick = { currentTab = MainTab.DESK },
-                            icon = { Icon(Icons.Default.ViewAgenda, contentDescription = null) },
-                            label = { Text(MainTab.DESK.label) },
-                        )
-                        NavigationBarItem(
-                            selected = currentTab == MainTab.TIMELINE,
-                            onClick = { currentTab = MainTab.TIMELINE },
-                            icon = { Icon(Icons.Default.CalendarToday, contentDescription = null) },
-                            label = { Text(MainTab.TIMELINE.label) },
-                        )
-                        NavigationBarItem(
-                            selected = currentTab == MainTab.VAULT,
-                            onClick = { currentTab = MainTab.VAULT },
-                            icon = { Icon(Icons.Default.Inbox, contentDescription = null) },
-                            label = { Text(MainTab.VAULT.label) },
-                        )
-                    }
                 },
             ) { innerPadding ->
                 Box(
@@ -224,32 +187,68 @@ fun DunBlurApp(viewModel: DeskViewModel) {
                             }
                         }
                         snapshot != null -> {
-                            when (currentTab) {
-                                MainTab.DESK -> ActiveDeskTab(
+                            when (currentScreen) {
+                                Screen.DESK -> DeskGridScreen(
                                     snapshot = snapshot,
                                     onFocusItem = { viewModel.enterFocus(it) },
+                                    onOpenVault = { currentScreen = Screen.VAULT },
+                                    onEmptySlotTap = { showAddItemDialog = true },
+                                )
+                                Screen.TIMELINE -> TimelineScreen(
+                                    snapshot = snapshot,
                                     onAcceptBlock = { viewModel.acceptBlock(it) },
                                     onVetoBlock = { viewModel.vetoBlock(it) },
+                                    onOpenBriefing = { viewModel.openBriefing() },
+                                )
+                                Screen.VAULT -> VaultScreen(
+                                    snapshot = snapshot,
+                                    onFocusItem = { viewModel.enterFocus(it) },
+                                    onOpenAddItem = { showAddItemDialog = true },
                                     onSeedSample = { viewModel.seedSampleDay() },
-                                    onOpenBriefing = { viewModel.openBriefing() },
-                                    onOpenAddItem = { showAddItemDialog = true },
-                                )
-                                MainTab.TIMELINE -> TimelineTab(
-                                    snapshot = snapshot,
-                                    onAcceptBlock = { viewModel.acceptBlock(it) },
-                                    onVetoBlock = { viewModel.vetoBlock(it) },
-                                    onOpenBriefing = { viewModel.openBriefing() },
-                                )
-                                MainTab.VAULT -> VaultTab(
-                                    snapshot = snapshot,
-                                    onFocusItem = { viewModel.enterFocus(it) },
-                                    onOpenAddItem = { showAddItemDialog = true },
                                     onOpenDecisions = { showDecisionSheet = true },
                                 )
                             }
                         }
                     }
                 }
+            }
+
+            if (showMainMenu) {
+                MainMenuSheet(
+                    currentScreen = currentScreen,
+                    currentProfile = ui.profile,
+                    currentTheme = ui.themePreference,
+                    pendingDecisionCount = ui.snapshot?.pendingDecisions?.size ?: 0,
+                    isEmptyVault = ui.snapshot?.let { it.topThree.isEmpty() && it.vaultItems.isEmpty() } ?: false,
+                    onSelectScreen = { screen ->
+                        currentScreen = screen
+                        showMainMenu = false
+                    },
+                    onQuickCapture = { text ->
+                        viewModel.captureRaw(text)
+                        showMainMenu = false
+                    },
+                    onOpenBriefing = {
+                        showMainMenu = false
+                        viewModel.openBriefing()
+                    },
+                    onSelectProfile = { profile ->
+                        viewModel.switchProfile(profile)
+                        showMainMenu = false
+                    },
+                    onSelectTheme = { pref ->
+                        viewModel.setThemePreference(pref)
+                    },
+                    onOpenDecisions = {
+                        showMainMenu = false
+                        showDecisionSheet = true
+                    },
+                    onSeedSample = {
+                        showMainMenu = false
+                        viewModel.seedSampleDay()
+                    },
+                    onDismiss = { showMainMenu = false },
+                )
             }
 
             if (ui.showBriefing && ui.snapshot != null) {
@@ -298,241 +297,403 @@ fun DunBlurApp(viewModel: DeskViewModel) {
     }
 }
 
+/**
+ * Home Screen: Vertically centered 2×2 square grid.
+ * Slots 1–3: Active Focus Squares (or subtle dashed placeholder so geometry never shifts).
+ * Slot 4 (bottom-right): Greyed-out Vault preview square.
+ */
 @Composable
-private fun ProfilePill(current: VaultProfile, onToggle: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.primaryContainer,
-        modifier = Modifier.clickable(onClick = onToggle),
+private fun DeskGridScreen(
+    snapshot: FfiDeskSnapshot,
+    onFocusItem: (FfiItem) -> Unit,
+    onOpenVault: () -> Unit,
+    onEmptySlotTap: () -> Unit,
+) {
+    val active = snapshot.topThree.take(3)
+    val slot1 = active.getOrNull(0)
+    val slot2 = active.getOrNull(1)
+    val slot3 = active.getOrNull(2)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = current.label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                DeskSlot(
+                    item = slot1,
+                    onFocus = onFocusItem,
+                    onEmptyTap = onEmptySlotTap,
+                    modifier = Modifier
+                        .weight(1f)
+                        .aspectRatio(1f),
+                )
+                DeskSlot(
+                    item = slot2,
+                    onFocus = onFocusItem,
+                    onEmptyTap = onEmptySlotTap,
+                    modifier = Modifier
+                        .weight(1f)
+                        .aspectRatio(1f),
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                DeskSlot(
+                    item = slot3,
+                    onFocus = onFocusItem,
+                    onEmptyTap = onEmptySlotTap,
+                    modifier = Modifier
+                        .weight(1f)
+                        .aspectRatio(1f),
+                )
+                VaultSquareTile(
+                    vaultItems = snapshot.vaultItems,
+                    vaultCount = snapshot.vaultCount,
+                    totalRawDumps = snapshot.totalRawDumps,
+                    onClick = onOpenVault,
+                    modifier = Modifier
+                        .weight(1f)
+                        .aspectRatio(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeskSlot(
+    item: FfiItem?,
+    onFocus: (FfiItem) -> Unit,
+    onEmptyTap: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (item != null) {
+        ActiveFocusSquare(
+            item = item,
+            onClick = { onFocus(item) },
+            modifier = modifier,
+        )
+    } else {
+        EmptySquarePlaceholder(
+            onClick = onEmptyTap,
+            modifier = modifier,
         )
     }
 }
 
 @Composable
-private fun ActiveDeskTab(
-    snapshot: FfiDeskSnapshot,
-    onFocusItem: (FfiItem) -> Unit,
-    onAcceptBlock: (Long) -> Unit,
-    onVetoBlock: (Long) -> Unit,
-    onSeedSample: () -> Unit,
-    onOpenBriefing: () -> Unit,
-    onOpenAddItem: () -> Unit,
-) {
-    var vaultExpanded by remember { mutableStateOf(false) }
-
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text(
-                        text = "${dayModeLabel(snapshot.dayMode)} · ${energyLabel(snapshot.energyLevel)} Energy",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = "Top 3 Focus",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                TextButton(onClick = onOpenBriefing) {
-                    Text("Briefing")
-                }
-            }
-        }
-
-        if (snapshot.topThree.isEmpty()) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(20.dp)) {
-                        Text(
-                            text = "Your desk is quiet.",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Tap + to capture raw thoughts with zero friction, add a structured item, or load a sample day.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onSeedSample) {
-                                Text("Load sample day")
-                            }
-                            OutlinedButton(onClick = onOpenAddItem) {
-                                Text("New item")
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            items(snapshot.topThree, key = { it.id }) { item ->
-                FocusCard(item = item, onClick = { onFocusItem(item) })
-            }
-        }
-
-        if (snapshot.timeline.isNotEmpty()) {
-            item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Day Strip",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            items(snapshot.timeline.take(4), key = { it.id }) { block ->
-                TimelineBlockCard(
-                    block = block,
-                    onAccept = onAcceptBlock,
-                    onVeto = onVetoBlock,
-                )
-            }
-        }
-
-        // Collapsed Footer Drawer: Vault & Waiting On (N)
-        item {
-            Spacer(Modifier.height(4.dp))
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { vaultExpanded = !vaultExpanded },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Vault & Waiting On (${snapshot.vaultCount}) · Raw sink (${snapshot.totalRawDumps})",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Icon(
-                        imageVector = if (vaultExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-
-        if (vaultExpanded) {
-            items(snapshot.vaultItems, key = { "vault-${it.id}" }) { item ->
-                FocusCard(item = item, onClick = { onFocusItem(item) }, muted = true)
-            }
-            item {
-                OutlinedButton(
-                    onClick = onOpenAddItem,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Add item to vault")
-                }
-            }
-        }
-
-        item { Spacer(Modifier.height(72.dp)) }
-    }
-}
-
-@Composable
-private fun FocusCard(
+private fun ActiveFocusSquare(
     item: FfiItem,
     onClick: () -> Unit,
-    muted: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
-    val contrastAlpha = if (muted) 0.65f else item.freshness.coerceIn(0.4f, 1.0f)
+    val contrastAlpha = item.freshness.coerceIn(0.42f, 1.0f)
     Card(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .alpha(contrastAlpha),
+        modifier = modifier.alpha(contrastAlpha),
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+            ) {
+                Text(
+                    text = "${lensLabel(item.domainLens)} · ${item.estMinutes}m",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                )
+            }
+
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            val breadcrumb = item.breadcrumb?.takeIf { it.isNotBlank() }
+            if (breadcrumb != null) {
+                Text(
+                    text = "\"$breadcrumb\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontStyle = FontStyle.Italic,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptySquarePlaceholder(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.matchParentSize()) {
+            drawRoundRect(
+                color = outlineColor,
+                cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
+                style = Stroke(
+                    width = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f),
+                ),
+            )
+        }
+        Text(
+            text = "Open slot",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+        )
+    }
+}
+
+@Composable
+private fun VaultSquareTile(
+    vaultItems: List<FfiItem>,
+    vaultCount: UInt,
+    totalRawDumps: UInt,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    val preview = vaultItems.take(3)
+    val totalInVault = vaultCount.toInt() + totalRawDumps.toInt()
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (preview.isEmpty()) {
+                        Text(
+                            text = "○ Quiet vault",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        preview.forEach { item ->
+                            Text(
+                                text = "○ ${item.title}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = if (totalInVault > 0) "+$totalInVault in vault" else "Open vault",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.align(Alignment.End),
+                )
+            }
+        }
+
+        Canvas(modifier = Modifier.matchParentSize()) {
+            drawRoundRect(
+                color = outlineColor,
+                cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
+                style = Stroke(
+                    width = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f),
+                ),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainMenuSheet(
+    currentScreen: Screen,
+    currentProfile: VaultProfile,
+    currentTheme: ThemePreference,
+    pendingDecisionCount: Int,
+    isEmptyVault: Boolean,
+    onSelectScreen: (Screen) -> Unit,
+    onQuickCapture: (String) -> Unit,
+    onOpenBriefing: () -> Unit,
+    onSelectProfile: (VaultProfile) -> Unit,
+    onSelectTheme: (ThemePreference) -> Unit,
+    onOpenDecisions: () -> Unit,
+    onSeedSample: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var captureText by remember { mutableStateOf("") }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // Navigation Row: Desk · Timeline · Vault
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Screen.entries.forEach { screen ->
+                    FilterChip(
+                        selected = currentScreen == screen,
+                        onClick = { onSelectScreen(screen) },
+                        label = { Text(screen.label) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // Quick Capture 1-line sink
+            OutlinedTextField(
+                value = captureText,
+                onValueChange = { captureText = it },
+                placeholder = { Text("Quick capture to vault...") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (captureText.isNotBlank()) {
+                            onQuickCapture(captureText)
+                        }
+                    },
+                ),
+                trailingIcon = {
+                    if (captureText.isNotBlank()) {
+                        TextButton(onClick = { onQuickCapture(captureText) }) {
+                            Text("Save")
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+            // Controls: Morning Briefing + Decision Needed (if triggered)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onOpenBriefing,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Morning Briefing")
+                }
+                if (pendingDecisionCount > 0) {
+                    Button(
+                        onClick = onOpenDecisions,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Decide ($pendingDecisionCount)")
+                    }
+                } else if (isEmptyVault) {
+                    OutlinedButton(
+                        onClick = onSeedSample,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Sample Day")
+                    }
+                }
+            }
+
+            // Vault Profile Switcher: Work / Home
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                ) {
-                    Text(
-                        text = "${lensLabel(item.domainLens)} · ${item.estMinutes}m",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Focus",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
-            )
-
-            // Lens-specific cue
-            val cue = when (item.domainLens) {
-                FfiDomainLens.MAKER -> item.workspaceRef?.let { "repo: $it" }
-                FfiDomainLens.MANAGER -> item.waitingOn?.let { "waiting on: $it" }
-                FfiDomainLens.BET -> item.riskiestBet?.let { "riskiest bet: $it" }
-            }
-            if (!cue.isNullOrBlank()) {
-                Spacer(Modifier.height(4.dp))
                 Text(
-                    text = cue,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-
-            // Single-sentence breadcrumb in muted italic text
-            if (!item.breadcrumb.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "\"${item.breadcrumb}\"",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontStyle = FontStyle.Italic,
+                    text = "Vault Profile",
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VaultProfile.entries.forEach { profile ->
+                        FilterChip(
+                            selected = currentProfile == profile,
+                            onClick = { onSelectProfile(profile) },
+                            label = { Text(profile.label) },
+                        )
+                    }
+                }
+            }
+
+            // Theme Toggle: Light / Dark / System
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Theme",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ThemePreference.entries.forEach { pref ->
+                        FilterChip(
+                            selected = currentTheme == pref,
+                            onClick = { onSelectTheme(pref) },
+                            label = { Text(pref.label) },
+                        )
+                    }
+                }
             }
         }
     }
@@ -626,14 +787,14 @@ private fun TimelineBlockCard(
 }
 
 @Composable
-private fun TimelineTab(
+private fun TimelineScreen(
     snapshot: FfiDeskSnapshot,
     onAcceptBlock: (Long) -> Unit,
     onVetoBlock: (Long) -> Unit,
     onOpenBriefing: () -> Unit,
 ) {
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
@@ -644,9 +805,9 @@ private fun TimelineTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Today's Timeline",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "${dayModeLabel(snapshot.dayMode)} · ${energyLabel(snapshot.energyLevel)} Energy",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
                 )
                 TextButton(onClick = onOpenBriefing) {
                     Text("Adjust Mode")
@@ -674,17 +835,36 @@ private fun TimelineTab(
 }
 
 @Composable
-private fun VaultTab(
+private fun VaultScreen(
     snapshot: FfiDeskSnapshot,
     onFocusItem: (FfiItem) -> Unit,
     onOpenAddItem: () -> Unit,
+    onSeedSample: () -> Unit,
     onOpenDecisions: () -> Unit,
 ) {
+    var query by remember { mutableStateOf("") }
+    val filteredVault = remember(snapshot.vaultItems, query) {
+        if (query.isBlank()) {
+            snapshot.vaultItems
+        } else {
+            snapshot.vaultItems.filter { it.title.contains(query, ignoreCase = true) }
+        }
+    }
+
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search vault...") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -692,19 +872,14 @@ private fun VaultTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Silent Vault",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "${snapshot.totalRawDumps} raw captures · ${snapshot.vaultCount} parked / waiting",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedButton(onClick = onOpenAddItem) {
                     Text("+ Item")
                 }
             }
-            Text(
-                text = "${snapshot.totalRawDumps} raw captures safely held · ${snapshot.vaultCount} parked / waiting items",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
         if (snapshot.pendingDecisions.isNotEmpty()) {
             item {
@@ -713,8 +888,51 @@ private fun VaultTab(
                 }
             }
         }
-        items(snapshot.vaultItems, key = { it.id }) { item ->
-            FocusCard(item = item, onClick = { onFocusItem(item) }, muted = true)
+        if (filteredVault.isEmpty() && snapshot.topThree.isEmpty()) {
+            item {
+                OutlinedButton(onClick = onSeedSample, modifier = Modifier.fillMaxWidth()) {
+                    Text("Load sample day")
+                }
+            }
+        } else {
+            items(filteredVault, key = { it.id }) { item ->
+                VaultItemRow(item = item, onClick = { onFocusItem(item) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun VaultItemRow(item: FfiItem, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(item.freshness.coerceIn(0.45f, 0.9f))
+            .clickable(onClick = onClick),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = "${lensLabel(item.domainLens)} · ${item.estMinutes}m",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            item.waitingOn?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Waiting on: $it",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
     }
 }
@@ -739,7 +957,7 @@ private fun FocusModeScreen(
     val mins = elapsedSeconds / 60
     val secs = elapsedSeconds % 60
 
-    Scaffold { padding ->
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -770,8 +988,8 @@ private fun FocusModeScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Spacer(Modifier.height(12.dp))
-                item.workspaceRef?.let {
+                Spacer(Modifier.height(14.dp))
+                item.workspaceRef?.takeIf { it.isNotBlank() }?.let {
                     Text(
                         text = "Workspace: $it",
                         style = MaterialTheme.typography.bodyMedium,
@@ -779,7 +997,15 @@ private fun FocusModeScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                 }
-                item.riskiestBet?.let {
+                item.waitingOn?.takeIf { it.isNotBlank() }?.let {
+                    Text(
+                        text = "Waiting on: $it",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+                item.riskiestBet?.takeIf { it.isNotBlank() }?.let {
                     Text(
                         text = "Riskiest bet: $it",
                         style = MaterialTheme.typography.bodyMedium,
@@ -787,7 +1013,7 @@ private fun FocusModeScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                 }
-                item.breadcrumb?.let {
+                item.breadcrumb?.takeIf { it.isNotBlank() }?.let {
                     Text(
                         text = "Last breadcrumb: \"$it\"",
                         style = MaterialTheme.typography.bodyMedium,
