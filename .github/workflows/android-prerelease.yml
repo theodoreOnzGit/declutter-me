@@ -58,7 +58,7 @@ jobs:
           APK_NAME="dun-blur-${TAG}-arm64-debug.apk"
           cp android/app/build/outputs/apk/debug/app-debug.apk "${APK_NAME}"
           gh release create "${TAG}" "${APK_NAME}" \
-            --target "${{ github.ref_name }}" \
+            --target "${{ github.sha }}" \
             --prerelease \
             --title "dun-blur ${TAG} (Android arm64-v8a)" \
             --notes "Pre-release Android build of **dun-blur** (Rust \`dun-blur-core\` on Turso + UniFFI + Kotlin/Jetpack Compose). Install on Android 8.0+ (arm64-v8a)."
