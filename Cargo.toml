@@ -4,6 +4,7 @@ members = [
     "crates/dun-blur-core",
     "crates/dun-blur-ffi",
     "crates/dun-blur-cli",
+    "crates/dun-blur-wasm",
 ]
 
 [workspace.package]

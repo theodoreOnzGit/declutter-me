@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use jiff::{Span, Timestamp};
 
+use crate::calendar::{TimeGap, find_open_gaps, parse_ics_for_date};
 use crate::error::{CoreError, Result};
 use crate::intake::{
     AttachmentRef, ClarificationAnswer, ClarificationQuestion, IntakeBundle, NodePlacement,
@@ -9,9 +10,10 @@ use crate::intake::{
 };
 use crate::lsp::{BacklinkRef, PathSegment, SymbolSpan, SymbolTable};
 use crate::model::{
-    BlockState, Bucket, DayMode, DecayReviewKind, DecayReviewPrompt, DeskSnapshot, DomainLens,
-    EnergyLevel, HardAnchor, Item, ItemStatus, LifecycleState, NewItemInput, NodeKind, RawDump,
-    RecycleBinEntry, RetentionChoice, SweepReport, TimelineBlock, TimelineKind, TriageState,
+    BlockState, Bucket, DayMode, DeadBetRecord, DecayReviewKind, DecayReviewPrompt, DeskSnapshot,
+    DomainLens, EnergyLevel, FireAlarm, HardAnchor, Item, ItemStatus, LifecycleState, NewItemInput,
+    NodeKind, RawDump, RecycleBinEntry, RetentionChoice, SweepReport, TimelineBlock, TimelineKind,
+    TriageState,
 };
 use crate::ports::{
     Clock, LlmEngine, LlmMessage, LlmRequest, LlmRole, NoopLlmEngine, Storage, SystemClock,
@@ -1262,6 +1264,107 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
 
         blocks.sort_by(|a, b| a.start_at.cmp(&b.start_at));
         Ok(blocks)
+    }
+
+    /// Parse an Outlook / Google `.ics` feed for `date` (including `RRULE` recurrences),
+    /// persist expanded `HardAnchor`s, and return the imported anchors.
+    pub async fn import_ics_feed(
+        &self,
+        date: &str,
+        account_id: &str,
+        bucket: Bucket,
+        ics_text: &str,
+    ) -> Result<Vec<HardAnchor>> {
+        let anchors = parse_ics_for_date(ics_text, account_id, bucket, date);
+        let now = self.now_iso();
+        for anchor in &anchors {
+            self.storage.upsert_hard_anchor(anchor, &now).await?;
+        }
+        Ok(anchors)
+    }
+
+    /// Compute open Maker (>= 2h) and Manager (20m–119m) gaps for `date` from stored hard anchors.
+    pub async fn compute_open_gaps_for_day(&self, date: &str) -> Result<Vec<TimeGap>> {
+        let anchors = self.storage.list_hard_anchors(date).await?;
+        Ok(find_open_gaps(date, &anchors, 9 * 60, 18 * 60))
+    }
+
+    /// Detect hard-deadline "fire alarm" whispers due on `date` or within 48 hours.
+    /// These gently break through off-duty Day Mode muting without red guilt badges.
+    pub async fn detect_fire_alarms(&self, date: &str) -> Result<Vec<FireAlarm>> {
+        let (day_mode, _, _) = self.storage.load_daily_state(date).await?;
+        let now_ts = self.clock.now();
+        let cutoff = add_days(now_ts, 2);
+        let items = self.storage.list_all_items().await?;
+        let mut alarms = Vec::new();
+
+        for item in items {
+            if item.status == ItemStatus::Done
+                || item.lifecycle_state == LifecycleState::RecycleBin
+            {
+                continue;
+            }
+            let Some(due) = item.due_at.as_deref() else {
+                continue;
+            };
+            let is_imminent = if due.starts_with(date) {
+                true
+            } else if let Ok(due_ts) = due.parse::<Timestamp>() {
+                due_ts <= cutoff
+            } else {
+                due.get(0..10).is_some_and(|d| d <= date)
+            };
+            if is_imminent {
+                alarms.push(FireAlarm {
+                    item_id: item.id,
+                    title: item.title,
+                    bucket: item.bucket,
+                    due_at: due.to_string(),
+                    off_duty: !day_mode.is_bucket_on_duty(item.bucket),
+                });
+            }
+        }
+        alarms.sort_by(|a, b| a.due_at.cmp(&b.due_at));
+        Ok(alarms)
+    }
+
+    /// Prune a `BET` item and record why the dead bet was killed (append-only rationale in `raw_dumps`
+    /// plus moving the item into `RECYCLE_BIN`).
+    pub async fn kill_bet(&self, item_id: i64, kill_reason: &str) -> Result<DeadBetRecord> {
+        let reason = kill_reason.trim();
+        if reason.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "kill reason cannot be empty".into(),
+            ));
+        }
+        let Some(item) = self.storage.get_item(item_id).await? else {
+            return Err(CoreError::NotFound(format!("item {item_id}")));
+        };
+        let now = self.now_iso();
+        let log_line = format!(
+            "[DEAD_BET] {} | bet={} | killed_because={}",
+            item.title,
+            item.riskiest_bet.as_deref().unwrap_or("n/a"),
+            reason
+        );
+        self.storage.insert_raw_dump(&log_line, &now).await?;
+        self.storage
+            .update_item_lifecycle(
+                item_id,
+                LifecycleState::RecycleBin,
+                item.approved_at.as_deref(),
+                None,
+                Some(&now),
+                &now,
+            )
+            .await?;
+        Ok(DeadBetRecord {
+            item_id,
+            title: item.title,
+            riskiest_bet: item.riskiest_bet,
+            kill_reason: reason.to_string(),
+            killed_at: now,
+        })
     }
 }
 

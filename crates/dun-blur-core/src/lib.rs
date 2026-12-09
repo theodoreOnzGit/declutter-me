@@ -1,4 +1,5 @@
 pub mod adapters;
+pub mod calendar;
 pub mod engine;
 pub mod error;
 pub mod intake;
@@ -11,6 +12,7 @@ pub mod search;
 pub use adapters::InMemoryStorage;
 #[cfg(feature = "turso-storage")]
 pub use adapters::TursoStorage;
+pub use calendar::{GapKind, TimeGap, find_open_gaps, parse_ics_for_date};
 #[cfg(feature = "turso-storage")]
 pub use engine::TursoEngine;
 pub use engine::{
@@ -24,10 +26,10 @@ pub use intake::{
 };
 pub use lsp::{BacklinkRef, PathSegment, SymbolSpan, SymbolTable};
 pub use model::{
-    BlockState, Bucket, DayMode, DecayReviewKind, DecayReviewPrompt, DeskSnapshot, DomainLens,
-    EnergyLevel, FluidBlock, HardAnchor, Item, ItemStatus, LifecycleState, NewItemInput, NodeKind,
-    RawDump, RecycleBinEntry, RetentionChoice, StoredItem, SweepReport, TimelineBlock,
-    TimelineKind, TriageState,
+    BlockState, Bucket, DayMode, DeadBetRecord, DecayReviewKind, DecayReviewPrompt, DeskSnapshot,
+    DomainLens, EnergyLevel, FireAlarm, FluidBlock, HardAnchor, Item, ItemStatus, LifecycleState,
+    NewItemInput, NodeKind, RawDump, RecycleBinEntry, RetentionChoice, StoredItem, SweepReport,
+    TimelineBlock, TimelineKind, TriageState,
 };
 pub use ports::{
     Clock, FixedClock, LlmEngine, LlmMessage, LlmRequest, LlmResponse, LlmRole, MockLlmEngine,
@@ -458,5 +460,118 @@ mod tests {
         assert!(engine.on_open_node(item_id).await.unwrap());
         let hits = engine.fuzzy_search("lifecycle", 5).await.unwrap();
         assert!(!hits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn outlook_ics_rrule_expansion_and_maker_manager_gap_finder() {
+        let engine = Engine::with_storage(InMemoryStorage::new());
+        // 2026-12-09 is a Wednesday (WE)
+        let ics = "\
+BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+BEGIN:VEVENT\r\n\
+UID:standup-weekly\r\n\
+SUMMARY:Engineering Standup\r\n\
+DTSTART:20261202T100000Z\r\n\
+DTEND:20261202T103000Z\r\n\
+RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:design-sync\r\n\
+SUMMARY:Architecture Review\r\n\
+DTSTART:20261209T140000Z\r\n\
+DTEND:20261209T150000Z\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:wrong-day\r\n\
+SUMMARY:Thursday Only\r\n\
+DTSTART:20261210T110000Z\r\n\
+DTEND:20261210T120000Z\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+        let anchors = engine
+            .import_ics_feed("2026-12-09", "outlook:work", Bucket::Work, ics)
+            .await
+            .unwrap();
+        assert_eq!(anchors.len(), 2);
+        assert_eq!(anchors[0].title, "Engineering Standup");
+        assert_eq!(anchors[1].title, "Architecture Review");
+
+        // Open gaps between 09:00 and 18:00:
+        // 09:00-10:00 (60m -> Manager)
+        // 10:30-14:00 (210m -> Maker)
+        // 15:00-18:00 (180m -> Maker)
+        let gaps = engine.compute_open_gaps_for_day("2026-12-09").await.unwrap();
+        assert_eq!(gaps.len(), 3);
+        assert_eq!(gaps[0].kind, GapKind::Manager);
+        assert_eq!(gaps[0].duration_minutes, 60);
+        assert_eq!(gaps[1].kind, GapKind::Maker);
+        assert_eq!(gaps[1].duration_minutes, 210);
+        assert_eq!(gaps[2].kind, GapKind::Maker);
+        assert_eq!(gaps[2].duration_minutes, 180);
+    }
+
+    #[tokio::test]
+    async fn fire_alarms_break_through_off_duty_day_mode_and_kill_bet_logs_rationale() {
+        let clock = TestClock::new("2026-12-09T09:00:00Z");
+        let engine = Engine::new(InMemoryStorage::new(), NoopLlmEngine, clock);
+
+        // Family Day mutes WORK bucket, but hard-deadline Work item still surfaces as fire alarm
+        engine.set_day_mode("2026-12-09", DayMode::FamilyDay).await.unwrap();
+        let urgent_work = engine
+            .add_item(NewItemInput {
+                title: "Submit grant compliance form".into(),
+                bucket: Bucket::Work,
+                domain_lens: DomainLens::Manager,
+                node_kind: NodeKind::Task,
+                energy_req: EnergyLevel::Low,
+                importance: 3,
+                pinned: false,
+                waiting_on: None,
+                riskiest_bet: None,
+                breadcrumb: None,
+                workspace_ref: None,
+                due_at: Some("2026-12-09T17:00:00Z".into()),
+                est_minutes: 20,
+            })
+            .await
+            .unwrap();
+
+        let alarms = engine.detect_fire_alarms("2026-12-09").await.unwrap();
+        assert_eq!(alarms.len(), 1);
+        assert_eq!(alarms[0].item_id, urgent_work);
+        assert!(alarms[0].off_duty);
+
+        // Kill a BET item with append-only rationale
+        let bet_id = engine
+            .add_item(NewItemInput {
+                title: "Test voice capture prototype".into(),
+                bucket: Bucket::Passion,
+                domain_lens: DomainLens::Bet,
+                node_kind: NodeKind::Task,
+                energy_req: EnergyLevel::Steady,
+                importance: 2,
+                pinned: false,
+                waiting_on: None,
+                riskiest_bet: Some("Users prefer voice over 1-tap text".into()),
+                breadcrumb: None,
+                workspace_ref: None,
+                due_at: None,
+                est_minutes: 45,
+            })
+            .await
+            .unwrap();
+
+        let record = engine
+            .kill_bet(bet_id, "Users felt awkward speaking in open offices")
+            .await
+            .unwrap();
+        assert_eq!(record.item_id, bet_id);
+        assert!(record.kill_reason.contains("open offices"));
+
+        let bin = engine.list_recycle_bin().await.unwrap();
+        assert_eq!(bin.len(), 1);
+        assert_eq!(bin[0].item_id, bet_id);
     }
 }

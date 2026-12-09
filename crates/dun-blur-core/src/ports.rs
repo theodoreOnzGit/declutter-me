@@ -144,9 +144,19 @@ pub struct LlmResponse {
 /// - Web adapter (`dun-blur-wasm`): bridges out to JS WebLLM (WebGPU).
 /// - Mobile adapter (`dun-blur-ffi`): native ARM64 Rust (`llama.cpp`, `candle`, or `burn`).
 /// - CLI / Test adapter: `MockLlmEngine` or local Ollama / `llama.cpp` HTTP client.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSendSync: Send + Sync {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + Sync> MaybeSendSync for T {}
+
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSendSync {}
+#[cfg(target_arch = "wasm32")]
+impl<T> MaybeSendSync for T {}
+
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
-pub trait LlmEngine: Send + Sync {
+pub trait LlmEngine: MaybeSendSync {
     /// Returns `false` when no local model is configured/loaded.
     fn is_available(&self) -> bool;
 

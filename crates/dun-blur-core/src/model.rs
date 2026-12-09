@@ -462,3 +462,24 @@ pub struct FluidBlock {
     pub end_at: String,
     pub state: BlockState,
 }
+
+/// Hard-deadline "fire alarm" whisper that can gently break through off-duty Day Modes
+/// without using guilt-inducing red badges.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FireAlarm {
+    pub item_id: i64,
+    pub title: String,
+    pub bucket: Bucket,
+    pub due_at: String,
+    pub off_duty: bool,
+}
+
+/// Append-only record capturing why a `BET` item was pruned/killed for future decision recall.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeadBetRecord {
+    pub item_id: i64,
+    pub title: String,
+    pub riskiest_bet: Option<String>,
+    pub kill_reason: String,
+    pub killed_at: String,
+}
