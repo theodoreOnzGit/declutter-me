@@ -1,41 +1,65 @@
+use std::collections::HashMap;
+
 use jiff::Timestamp;
-use thiserror::Error;
-use turso::{Builder, Connection, Database, Value};
 
+use crate::error::{CoreError, Result};
 use crate::model::{
-    BlockState, Bucket, DayMode, DeskSnapshot, DomainLens, EnergyLevel, Item, ItemStatus,
-    NewItemInput, NodeKind, RawDump, TimelineBlock, TimelineKind, TriageState,
+    BlockState, Bucket, DayMode, DeskSnapshot, DomainLens, EnergyLevel, HardAnchor, Item,
+    ItemStatus, NewItemInput, NodeKind, RawDump, TimelineBlock, TimelineKind, TriageState,
 };
-use crate::schema::SCHEMA_SQL;
+use crate::ports::{Clock, LlmEngine, LlmMessage, LlmRequest, LlmRole, NoopLlmEngine, Storage, SystemClock};
 
-#[derive(Debug, Error)]
-pub enum CoreError {
-    #[error("database error: {0}")]
-    Db(#[from] turso::Error),
-    #[error("invalid input: {0}")]
-    InvalidInput(String),
-    #[error("item not found: {0}")]
-    NotFound(String),
+#[cfg(feature = "turso-storage")]
+use crate::adapters::TursoStorage;
+
+/// Pure-Rust, platform-agnostic Personal Assistant engine (Hexagonal Core).
+///
+/// All persistence, LLM inference, and timekeeping are injected via traits (`Storage`,
+/// `LlmEngine`, `Clock`), keeping core logic testable without SQLite, browsers, or emulators.
+pub struct Engine<S: Storage, L: LlmEngine = NoopLlmEngine, C: Clock = SystemClock> {
+    storage: S,
+    llm: L,
+    clock: C,
 }
 
-pub type Result<T> = std::result::Result<T, CoreError>;
+#[cfg(feature = "turso-storage")]
+pub type TursoEngine = Engine<TursoStorage, NoopLlmEngine, SystemClock>;
 
-pub struct Engine {
-    _db: Database,
-    conn: Connection,
-}
-
-impl Engine {
-    /// Open or create a `human.db` Turso database at `path` (or `":memory:"` for tests).
+#[cfg(feature = "turso-storage")]
+impl Engine<TursoStorage, NoopLlmEngine, SystemClock> {
+    /// Open or create a local Turso `human.db` database at `path` (or `":memory:"`).
     pub async fn open(path: &str) -> Result<Self> {
-        let db = Builder::new_local(path).build().await?;
-        let conn = db.connect()?;
-        conn.execute_batch(SCHEMA_SQL).await?;
-        Ok(Self { _db: db, conn })
+        let storage = TursoStorage::open(path).await?;
+        Ok(Self::new(storage, NoopLlmEngine, SystemClock))
+    }
+}
+
+impl<S: Storage> Engine<S, NoopLlmEngine, SystemClock> {
+    /// Create an engine backed by any `Storage` adapter with zero-AI fallback and system clock.
+    pub fn with_storage(storage: S) -> Self {
+        Self::new(storage, NoopLlmEngine, SystemClock)
+    }
+}
+
+impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
+    pub fn new(storage: S, llm: L, clock: C) -> Self {
+        Self {
+            storage,
+            llm,
+            clock,
+        }
     }
 
-    fn now_iso() -> String {
-        Timestamp::now().to_string()
+    pub fn storage(&self) -> &S {
+        &self.storage
+    }
+
+    pub fn llm(&self) -> &L {
+        &self.llm
+    }
+
+    fn now_iso(&self) -> String {
+        self.clock.now().to_string()
     }
 
     /// Frictionless `<50ms` capture appending raw text directly into `raw_dumps`.
@@ -46,15 +70,8 @@ impl Engine {
                 "capture text cannot be empty".into(),
             ));
         }
-        let now = Self::now_iso();
-        self.conn
-            .execute(
-                "INSERT INTO raw_dumps (content, triage_state, created_at) VALUES (?1, 'UNTRIAGED', ?2)",
-                (trimmed, now.as_str()),
-            )
-            .await?;
-        let id = self.conn.last_insert_rowid();
-        Ok(id)
+        let now = self.now_iso();
+        self.storage.insert_raw_dump(trimmed, &now).await
     }
 
     /// Add a structured item into `items`.
@@ -63,58 +80,28 @@ impl Engine {
         if trimmed.is_empty() {
             return Err(CoreError::InvalidInput("item title cannot be empty".into()));
         }
-        let now = Self::now_iso();
-        let importance = input.importance.clamp(1, 3);
-        let est_minutes = input.est_minutes.clamp(10, 480);
-        let pinned_int: i64 = if input.pinned { 1 } else { 0 };
-        let status = if input.waiting_on.as_deref().is_some_and(|w| !w.trim().is_empty()) {
+        let now = self.now_iso();
+        let status = if input
+            .waiting_on
+            .as_deref()
+            .is_some_and(|w| !w.trim().is_empty())
+        {
             ItemStatus::WaitingOn
         } else {
             ItemStatus::Active
         };
-
-        self.conn
-            .execute(
-                "INSERT INTO items (
-                    title, bucket, domain_lens, node_kind, energy_req, importance,
-                    pinned, status, waiting_on, riskiest_bet, breadcrumb, workspace_ref,
-                    due_at, est_minutes, last_touched_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-                vec![
-                    Value::Text(trimmed.to_string()),
-                    Value::Text(input.bucket.as_str().to_string()),
-                    Value::Text(input.domain_lens.as_str().to_string()),
-                    Value::Text(input.node_kind.as_str().to_string()),
-                    Value::Text(input.energy_req.as_str().to_string()),
-                    Value::Integer(importance as i64),
-                    Value::Integer(pinned_int),
-                    Value::Text(status.as_str().to_string()),
-                    opt_text(input.waiting_on),
-                    opt_text(input.riskiest_bet),
-                    opt_text(input.breadcrumb),
-                    opt_text(input.workspace_ref),
-                    opt_text(input.due_at),
-                    Value::Integer(est_minutes as i64),
-                    Value::Text(now),
-                ],
-            )
-            .await?;
-
-        Ok(self.conn.last_insert_rowid())
+        self.storage.insert_item(&input, status, &now).await
     }
 
     /// Save a single-sentence breadcrumb when exiting Focus Mode.
     pub async fn save_breadcrumb(&self, item_id: i64, sentence: &str) -> Result<()> {
-        let now = Self::now_iso();
+        let now = self.now_iso();
         let trimmed = sentence.trim();
         let updated = self
-            .conn
-            .execute(
-                "UPDATE items SET breadcrumb = ?1, last_touched_at = ?2 WHERE id = ?3",
-                (trimmed, now.as_str(), item_id),
-            )
+            .storage
+            .update_item_breadcrumb(item_id, trimmed, &now)
             .await?;
-        if updated == 0 {
+        if !updated {
             return Err(CoreError::NotFound(format!("item {item_id}")));
         }
         Ok(())
@@ -122,31 +109,17 @@ impl Engine {
 
     /// Mark an item as completed (`DONE`).
     pub async fn complete_item(&self, item_id: i64) -> Result<()> {
-        let now = Self::now_iso();
-        let updated = self
-            .conn
-            .execute(
-                "UPDATE items SET status = 'DONE', last_touched_at = ?1 WHERE id = ?2",
-                (now.as_str(), item_id),
-            )
-            .await?;
-        if updated == 0 {
-            return Err(CoreError::NotFound(format!("item {item_id}")));
-        }
-        Ok(())
+        self.set_item_status(item_id, ItemStatus::Done).await
     }
 
     /// Update an item's status (`ACTIVE`, `PARKED`, `WAITING_ON`, `DONE`) and refresh `last_touched_at`.
     pub async fn set_item_status(&self, item_id: i64, status: ItemStatus) -> Result<()> {
-        let now = Self::now_iso();
+        let now = self.now_iso();
         let updated = self
-            .conn
-            .execute(
-                "UPDATE items SET status = ?1, last_touched_at = ?2 WHERE id = ?3",
-                (status.as_str(), now.as_str(), item_id),
-            )
+            .storage
+            .update_item_status(item_id, status, &now)
             .await?;
-        if updated == 0 {
+        if !updated {
             return Err(CoreError::NotFound(format!("item {item_id}")));
         }
         Ok(())
@@ -154,37 +127,43 @@ impl Engine {
 
     /// Update Day Mode for `date` (`YYYY-MM-DD`) and regenerate `DRAFT` fluid blocks.
     pub async fn set_day_mode(&self, date: &str, mode: DayMode) -> Result<()> {
-        let (_, energy, completed) = self.load_daily_state(date).await?;
-        self.save_daily_state(date, mode, energy, completed).await?;
+        let (_, energy, completed) = self.storage.load_daily_state(date).await?;
+        let now = self.now_iso();
+        self.storage
+            .save_daily_state(date, mode, energy, completed, &now)
+            .await?;
         self.regenerate_draft_blocks(date, mode, energy).await?;
         Ok(())
     }
 
     /// Update Mental Energy for `date` (`YYYY-MM-DD`) and regenerate `DRAFT` fluid blocks.
     pub async fn set_energy(&self, date: &str, energy: EnergyLevel) -> Result<()> {
-        let (mode, _, completed) = self.load_daily_state(date).await?;
-        self.save_daily_state(date, mode, energy, completed).await?;
+        let (mode, _, completed) = self.storage.load_daily_state(date).await?;
+        let now = self.now_iso();
+        self.storage
+            .save_daily_state(date, mode, energy, completed, &now)
+            .await?;
         self.regenerate_draft_blocks(date, mode, energy).await?;
         Ok(())
     }
 
     /// Commit the 30-second Morning Briefing ("Start Day").
     pub async fn complete_briefing(&self, date: &str) -> Result<()> {
-        let (mode, energy, _) = self.load_daily_state(date).await?;
-        self.save_daily_state(date, mode, energy, true).await?;
+        let (mode, energy, _) = self.storage.load_daily_state(date).await?;
+        let now = self.now_iso();
+        self.storage
+            .save_daily_state(date, mode, energy, true, &now)
+            .await?;
         Ok(())
     }
 
     /// Propose & Veto: accept a `DRAFT` fluid block (`DRAFT` -> `ACCEPTED`).
     pub async fn accept_fluid_block(&self, block_id: i64) -> Result<()> {
         let updated = self
-            .conn
-            .execute(
-                "UPDATE fluid_blocks SET state = 'ACCEPTED' WHERE id = ?1",
-                [block_id],
-            )
+            .storage
+            .update_fluid_block_state(block_id, BlockState::Accepted)
             .await?;
-        if updated == 0 {
+        if !updated {
             return Err(CoreError::NotFound(format!("fluid_block {block_id}")));
         }
         Ok(())
@@ -193,16 +172,13 @@ impl Engine {
     /// Propose & Veto: veto a `DRAFT` fluid block (`DRAFT` -> `VETOED`) and backfill if possible.
     pub async fn veto_fluid_block(&self, date: &str, block_id: i64) -> Result<()> {
         let updated = self
-            .conn
-            .execute(
-                "UPDATE fluid_blocks SET state = 'VETOED' WHERE id = ?1",
-                [block_id],
-            )
+            .storage
+            .update_fluid_block_state(block_id, BlockState::Vetoed)
             .await?;
-        if updated == 0 {
+        if !updated {
             return Err(CoreError::NotFound(format!("fluid_block {block_id}")));
         }
-        let (mode, energy, _) = self.load_daily_state(date).await?;
+        let (mode, energy, _) = self.storage.load_daily_state(date).await?;
         self.regenerate_draft_blocks(date, mode, energy).await?;
         Ok(())
     }
@@ -215,19 +191,14 @@ impl Engine {
         promote_bucket: Option<Bucket>,
         promote_lens: Option<DomainLens>,
     ) -> Result<Option<i64>> {
-        let mut rows = self
-            .conn
-            .query("SELECT content FROM raw_dumps WHERE id = ?1", [dump_id])
-            .await?;
-        let Some(row) = rows.next().await? else {
+        let Some(dump) = self.storage.get_raw_dump(dump_id).await? else {
             return Err(CoreError::NotFound(format!("raw_dump {dump_id}")));
         };
-        let content: String = row.get(0)?;
 
         let linked_item = if new_state == TriageState::Action {
             let item_id = self
                 .add_item(NewItemInput {
-                    title: content,
+                    title: dump.content,
                     bucket: promote_bucket.unwrap_or(Bucket::Work),
                     domain_lens: promote_lens.unwrap_or(DomainLens::Manager),
                     node_kind: NodeKind::Task,
@@ -247,21 +218,59 @@ impl Engine {
             None
         };
 
-        self.conn
-            .execute(
-                "UPDATE raw_dumps SET triage_state = ?1, linked_item = ?2 WHERE id = ?3",
-                vec![
-                    Value::Text(new_state.as_str().to_string()),
-                    match linked_item {
-                        Some(id) => Value::Integer(id),
-                        None => Value::Null,
-                    },
-                    Value::Integer(dump_id),
-                ],
-            )
+        self.storage
+            .update_raw_dump_triage(dump_id, new_state, linked_item)
             .await?;
 
         Ok(linked_item)
+    }
+
+    /// Optional borderline triage helper using the injected `LlmEngine` port.
+    ///
+    /// Returns `Ok(None)` when no LLM is available (`NoopLlmEngine`), preserving full
+    /// zero-AI offline operation.
+    pub async fn suggest_triage_category(
+        &self,
+        dump_id: i64,
+        candidate_categories: &[String],
+    ) -> Result<Option<String>> {
+        if !self.llm.is_available() || candidate_categories.is_empty() {
+            return Ok(None);
+        }
+        let Some(dump) = self.storage.get_raw_dump(dump_id).await? else {
+            return Err(CoreError::NotFound(format!("raw_dump {dump_id}")));
+        };
+
+        let prompt = format!(
+            "Classify the following note into exactly one of these categories: [{}].\n\
+             Reply with only the category name.\n\nNote: {}",
+            candidate_categories.join(", "),
+            dump.content
+        );
+        let resp = self
+            .llm
+            .complete(LlmRequest {
+                messages: vec![
+                    LlmMessage {
+                        role: LlmRole::System,
+                        content: "You are a concise personal knowledge classifier.".into(),
+                    },
+                    LlmMessage {
+                        role: LlmRole::User,
+                        content: prompt,
+                    },
+                ],
+                max_tokens: 32,
+                temperature: 0.0,
+            })
+            .await?;
+
+        let trimmed = resp.text.trim().to_string();
+        if trimmed.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(trimmed))
+        }
     }
 
     /// Insert a hard calendar anchor (e.g. from Outlook `.ics` or Google Calendar).
@@ -274,35 +283,24 @@ impl Engine {
         start_at: &str,
         end_at: &str,
     ) -> Result<()> {
-        let now = Self::now_iso();
-        self.conn
-            .execute(
-                "INSERT OR IGNORE INTO accounts (id, provider, label, default_bucket, enabled, updated_at)
-                 VALUES (?1, 'OUTLOOK_ICS', ?1, ?2, 1, ?3)",
-                (account_id, bucket.as_str(), now.as_str()),
-            )
-            .await?;
-        self.conn
-            .execute(
-                "INSERT OR REPLACE INTO hard_anchors (id, account_id, bucket, title, start_at, end_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                (id, account_id, bucket.as_str(), title, start_at, end_at),
-            )
-            .await?;
-        Ok(())
+        let now = self.now_iso();
+        let anchor = HardAnchor {
+            id: id.to_string(),
+            account_id: account_id.to_string(),
+            bucket,
+            title: title.to_string(),
+            start_at: start_at.to_string(),
+            end_at: end_at.to_string(),
+        };
+        self.storage.upsert_hard_anchor(&anchor, &now).await
     }
 
     /// Load a realistic sample day (only if the DB has no items yet) so a fresh install can be explored immediately.
     pub async fn seed_sample_day(&self, date: &str) -> Result<bool> {
-        let mut rows = self.conn.query("SELECT COUNT(*) FROM items", ()).await?;
-        if let Some(row) = rows.next().await? {
-            let count: i64 = row.get(0)?;
-            if count > 0 {
-                return Ok(false);
-            }
+        if self.storage.count_items().await? > 0 {
+            return Ok(false);
         }
 
-        // Two realistic calendar hard anchors
         self.upsert_hard_anchor(
             &format!("sample-{date}-standup"),
             "outlook:work",
@@ -322,7 +320,6 @@ impl Engine {
         )
         .await?;
 
-        // Representative MAKER, MANAGER, BET, and FAMILY items
         let samples = vec![
             NewItemInput {
                 title: "Prototype Turso vector_top_k routing benchmark".into(),
@@ -420,19 +417,18 @@ impl Engine {
 
     /// Build the immutable, pre-sorted `DeskSnapshot` for a stateless UI shell.
     pub async fn get_desk_snapshot(&self, date: &str) -> Result<DeskSnapshot> {
-        let (day_mode, energy_level, briefing_completed) = self.load_daily_state(date).await?;
+        let (day_mode, energy_level, briefing_completed) =
+            self.storage.load_daily_state(date).await?;
 
-        // Ensure proposed DRAFT fluid blocks exist for the date if we have active items and no blocks yet.
         self.ensure_initial_draft_blocks(date, day_mode, energy_level)
             .await?;
 
-        let all_items = self.list_non_done_items(day_mode).await?;
+        let all_items = self.load_items_with_freshness(day_mode).await?;
 
-        // Partition into on-duty active candidates vs vault/waiting/off-duty.
         let mut active_candidates: Vec<Item> = Vec::new();
         let mut vault_items: Vec<Item> = Vec::new();
 
-        for item in all_items {
+        for item in all_items.iter().cloned() {
             let has_hard_deadline = item.due_at.as_deref().is_some_and(|d| d.starts_with(date));
             let on_duty = day_mode.is_bucket_on_duty(item.bucket);
             if item.status == ItemStatus::Active && (on_duty || has_hard_deadline) {
@@ -442,7 +438,6 @@ impl Engine {
             }
         }
 
-        // Rank by: Mental Energy match -> Long-Term Importance (3..1) -> Urgency (due_at) -> Pinned
         active_candidates.sort_by(|a, b| compare_rank(a, b, energy_level, date));
 
         // Hard Cap of 3 for the Tiny Viewport
@@ -455,9 +450,9 @@ impl Engine {
             }
         }
 
-        let timeline = self.load_timeline(date).await?;
-        let untriaged = self.list_untriaged_dumps().await?;
-        let total_raw_dumps = self.count_raw_dumps().await?;
+        let timeline = self.build_timeline(date, &all_items).await?;
+        let untriaged = self.storage.list_untriaged_dumps().await?;
+        let total_raw_dumps = self.storage.count_untriaged_dumps().await?;
 
         // Decision Needed stays completely hidden until 3+ untriaged dumps cluster.
         let pending_decisions = if untriaged.len() >= 3 {
@@ -482,139 +477,28 @@ impl Engine {
         })
     }
 
-    /// List all raw dumps (for Vault inspection or testing).
     pub async fn list_untriaged_dumps(&self) -> Result<Vec<RawDump>> {
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT id, content, triage_state, linked_item, created_at
-                 FROM raw_dumps
-                 WHERE triage_state = 'UNTRIAGED'
-                 ORDER BY id DESC",
-                (),
-            )
-            .await?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await? {
-            out.push(RawDump {
-                id: row.get(0)?,
-                content: row.get(1)?,
-                triage_state: TriageState::from_db(&row.get::<String>(2)?),
-                linked_item: row.get(3)?,
-                created_at: row.get(4)?,
-            });
-        }
-        Ok(out)
+        self.storage.list_untriaged_dumps().await
     }
 
-    async fn count_raw_dumps(&self) -> Result<u32> {
-        let mut rows = self
-            .conn
-            .query("SELECT COUNT(*) FROM raw_dumps WHERE triage_state = 'UNTRIAGED'", ())
-            .await?;
-        if let Some(row) = rows.next().await? {
-            let count: i64 = row.get(0)?;
-            return Ok(count.max(0) as u32);
-        }
-        Ok(0)
-    }
-
-    async fn load_daily_state(&self, date: &str) -> Result<(DayMode, EnergyLevel, bool)> {
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT day_mode, energy_level, briefing_completed FROM daily_state WHERE date = ?1",
-                [date],
-            )
-            .await?;
-        if let Some(row) = rows.next().await? {
-            let mode = DayMode::from_db(&row.get::<String>(0)?);
-            let energy = EnergyLevel::from_db(&row.get::<String>(1)?);
-            let completed: i64 = row.get(2)?;
-            return Ok((mode, energy, completed != 0));
-        }
-        Ok((DayMode::WorkDay, EnergyLevel::Steady, false))
-    }
-
-    async fn save_daily_state(
-        &self,
-        date: &str,
-        mode: DayMode,
-        energy: EnergyLevel,
-        completed: bool,
-    ) -> Result<()> {
-        let now = Self::now_iso();
-        self.conn
-            .execute(
-                "INSERT OR REPLACE INTO daily_state (date, day_mode, energy_level, briefing_completed, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                (
-                    date,
-                    mode.as_str(),
-                    energy.as_str(),
-                    if completed { 1_i64 } else { 0_i64 },
-                    now.as_str(),
-                ),
-            )
-            .await?;
-        Ok(())
-    }
-
-    async fn list_non_done_items(&self, day_mode: DayMode) -> Result<Vec<Item>> {
-        let now = Timestamp::now();
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT id, title, bucket, domain_lens, node_kind, energy_req, importance,
-                        pinned, status, waiting_on, riskiest_bet, breadcrumb, workspace_ref,
-                        due_at, est_minutes, last_touched_at
-                 FROM items
-                 WHERE status != 'DONE'
-                 ORDER BY id ASC",
-                (),
-            )
-            .await?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let bucket = Bucket::from_db(&row.get::<String>(2)?);
-            let domain_lens = DomainLens::from_db(&row.get::<String>(3)?);
-            let node_kind = NodeKind::from_db(&row.get::<String>(4)?);
-            let pinned = row.get::<i64>(7)? != 0;
-            let status = ItemStatus::from_db(&row.get::<String>(8)?);
-            let due_at: Option<String> = row.get(13)?;
-            let last_touched_at: String = row.get(15)?;
-
-            let freshness = compute_freshness(
-                now,
-                &last_touched_at,
-                domain_lens,
-                node_kind,
-                pinned,
-                due_at.is_some(),
-                day_mode.is_bucket_on_duty(bucket),
-            );
-
-            out.push(Item {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                bucket,
-                domain_lens,
-                node_kind,
-                energy_req: EnergyLevel::from_db(&row.get::<String>(5)?),
-                importance: row.get::<i64>(6)? as i32,
-                pinned,
-                status,
-                waiting_on: row.get(9)?,
-                riskiest_bet: row.get(10)?,
-                breadcrumb: row.get(11)?,
-                workspace_ref: row.get(12)?,
-                due_at,
-                est_minutes: row.get::<i64>(14)? as i32,
-                last_touched_at,
-                freshness,
-            });
-        }
-        Ok(out)
+    async fn load_items_with_freshness(&self, day_mode: DayMode) -> Result<Vec<Item>> {
+        let now = self.clock.now();
+        let stored = self.storage.list_non_done_items().await?;
+        Ok(stored
+            .into_iter()
+            .map(|row| {
+                let freshness = compute_freshness(
+                    now,
+                    &row.last_touched_at,
+                    row.domain_lens,
+                    row.node_kind,
+                    row.pinned,
+                    row.due_at.is_some(),
+                    day_mode.is_bucket_on_duty(row.bucket),
+                );
+                row.with_freshness(freshness)
+            })
+            .collect())
     }
 
     async fn ensure_initial_draft_blocks(
@@ -623,82 +507,48 @@ impl Engine {
         mode: DayMode,
         energy: EnergyLevel,
     ) -> Result<()> {
-        let prefix = format!("{date}T%");
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT COUNT(*) FROM fluid_blocks WHERE start_at LIKE ?1",
-                [prefix.as_str()],
-            )
-            .await?;
-        if let Some(row) = rows.next().await? {
-            let count: i64 = row.get(0)?;
-            if count > 0 {
-                return Ok(());
-            }
+        if self.storage.count_fluid_blocks(date).await? > 0 {
+            return Ok(());
         }
         self.regenerate_draft_blocks(date, mode, energy).await
     }
 
-    /// Clear remaining `DRAFT` blocks for `date`, find open gaps around `hard_anchors` & `ACCEPTED` blocks,
-    /// and pour up to 3 top-ranked non-vetoed items into gaps as `DRAFT` `fluid_blocks`.
     async fn regenerate_draft_blocks(
         &self,
         date: &str,
         mode: DayMode,
         energy: EnergyLevel,
     ) -> Result<()> {
-        let prefix = format!("{date}T%");
-        self.conn
-            .execute(
-                "DELETE FROM fluid_blocks WHERE start_at LIKE ?1 AND state = 'DRAFT'",
-                [prefix.as_str()],
-            )
-            .await?;
+        self.storage.delete_draft_fluid_blocks(date).await?;
 
-        // Collect already-scheduled or vetoed item IDs for today
+        let existing_blocks = self.storage.list_fluid_blocks(date).await?;
         let mut used_ids = Vec::new();
         let mut busy_intervals: Vec<(i32, i32)> = Vec::new();
-        let mut rows = self
-            .conn
-            .query(
-                "SELECT item_id, start_at, end_at, state FROM fluid_blocks WHERE start_at LIKE ?1",
-                [prefix.as_str()],
-            )
-            .await?;
-        while let Some(row) = rows.next().await? {
-            let item_id: i64 = row.get(0)?;
-            let start_at: String = row.get(1)?;
-            let end_at: String = row.get(2)?;
-            let state = BlockState::from_db(&row.get::<String>(3)?);
-            used_ids.push(item_id);
-            if state == BlockState::Accepted {
-                if let (Some(s), Some(e)) = (parse_hhmm_minutes(&start_at), parse_hhmm_minutes(&end_at)) {
+
+        for b in existing_blocks {
+            used_ids.push(b.item_id);
+            if b.state == BlockState::Accepted {
+                if let (Some(s), Some(e)) =
+                    (parse_hhmm_minutes(&b.start_at), parse_hhmm_minutes(&b.end_at))
+                {
                     busy_intervals.push((s, e));
                 }
             }
         }
 
-        // Add hard_anchors as busy intervals
-        let mut anchor_rows = self
-            .conn
-            .query(
-                "SELECT start_at, end_at FROM hard_anchors WHERE start_at LIKE ?1",
-                [prefix.as_str()],
-            )
-            .await?;
-        while let Some(row) = anchor_rows.next().await? {
-            let start_at: String = row.get(0)?;
-            let end_at: String = row.get(1)?;
-            if let (Some(s), Some(e)) = (parse_hhmm_minutes(&start_at), parse_hhmm_minutes(&end_at)) {
+        for anchor in self.storage.list_hard_anchors(date).await? {
+            if let (Some(s), Some(e)) = (
+                parse_hhmm_minutes(&anchor.start_at),
+                parse_hhmm_minutes(&anchor.end_at),
+            ) {
                 busy_intervals.push((s, e));
             }
         }
 
-        let gaps = compute_open_gaps(9 * 60, 18 * 60, &mut busy_intervals);
+        let mut remaining_gaps = compute_open_gaps(9 * 60, 18 * 60, &mut busy_intervals);
 
         let mut candidates: Vec<Item> = self
-            .list_non_done_items(mode)
+            .load_items_with_freshness(mode)
             .await?
             .into_iter()
             .filter(|i| {
@@ -710,9 +560,7 @@ impl Engine {
             .collect();
         candidates.sort_by(|a, b| compare_rank(a, b, energy, date));
 
-        let mut remaining_gaps = gaps;
         let mut drafted = 0;
-
         for item in candidates {
             if drafted >= 3 {
                 break;
@@ -726,14 +574,9 @@ impl Engine {
                 let block_end = gs + duration;
                 let start_str = format_date_minutes(date, gs);
                 let end_str = format_date_minutes(date, block_end);
-                self.conn
-                    .execute(
-                        "INSERT INTO fluid_blocks (item_id, start_at, end_at, state)
-                         VALUES (?1, ?2, ?3, 'DRAFT')",
-                        (item.id, start_str.as_str(), end_str.as_str()),
-                    )
+                self.storage
+                    .insert_fluid_block(item.id, &start_str, &end_str, BlockState::Draft)
                     .await?;
-                // Leave a 15-minute breathing buffer after a fluid block
                 let next_start = block_end + 15;
                 if next_start < ge {
                     remaining_gaps[gap_idx] = (next_start, ge);
@@ -747,63 +590,44 @@ impl Engine {
         Ok(())
     }
 
-    async fn load_timeline(&self, date: &str) -> Result<Vec<TimelineBlock>> {
-        let prefix = format!("{date}T%");
+    async fn build_timeline(&self, date: &str, all_items: &[Item]) -> Result<Vec<TimelineBlock>> {
         let mut blocks = Vec::new();
+        let item_map: HashMap<i64, &Item> = all_items.iter().map(|i| (i.id, i)).collect();
 
-        let mut anchors = self
-            .conn
-            .query(
-                "SELECT id, bucket, title, start_at, end_at
-                 FROM hard_anchors
-                 WHERE start_at LIKE ?1
-                 ORDER BY start_at ASC",
-                [prefix.as_str()],
-            )
-            .await?;
-        while let Some(row) = anchors.next().await? {
+        for anchor in self.storage.list_hard_anchors(date).await? {
             blocks.push(TimelineBlock {
-                id: row.get(0)?,
+                id: anchor.id,
                 fluid_block_id: None,
                 item_id: None,
-                bucket: Bucket::from_db(&row.get::<String>(1)?),
-                title: row.get(2)?,
+                bucket: anchor.bucket,
+                title: anchor.title,
                 domain_lens: None,
-                start_at: row.get(3)?,
-                end_at: row.get(4)?,
+                start_at: anchor.start_at,
+                end_at: anchor.end_at,
                 kind: TimelineKind::HardAnchor,
             });
         }
 
-        let mut fluids = self
-            .conn
-            .query(
-                "SELECT fb.id, fb.item_id, fb.start_at, fb.end_at, fb.state,
-                        i.title, i.bucket, i.domain_lens
-                 FROM fluid_blocks fb
-                 JOIN items i ON i.id = fb.item_id
-                 WHERE fb.start_at LIKE ?1 AND fb.state != 'VETOED'
-                 ORDER BY fb.start_at ASC",
-                [prefix.as_str()],
-            )
-            .await?;
-        while let Some(row) = fluids.next().await? {
-            let fb_id: i64 = row.get(0)?;
-            let item_id: i64 = row.get(1)?;
-            let state = BlockState::from_db(&row.get::<String>(4)?);
-            let kind = match state {
+        for fb in self.storage.list_fluid_blocks(date).await? {
+            if fb.state == BlockState::Vetoed {
+                continue;
+            }
+            let Some(item) = item_map.get(&fb.item_id) else {
+                continue;
+            };
+            let kind = match fb.state {
                 BlockState::Accepted => TimelineKind::FluidAccepted,
                 _ => TimelineKind::FluidDraft,
             };
             blocks.push(TimelineBlock {
-                id: format!("fluid-{fb_id}"),
-                fluid_block_id: Some(fb_id),
-                item_id: Some(item_id),
-                start_at: row.get(2)?,
-                end_at: row.get(3)?,
-                title: row.get(5)?,
-                bucket: Bucket::from_db(&row.get::<String>(6)?),
-                domain_lens: Some(DomainLens::from_db(&row.get::<String>(7)?)),
+                id: format!("fluid-{}", fb.id),
+                fluid_block_id: Some(fb.id),
+                item_id: Some(fb.item_id),
+                start_at: fb.start_at,
+                end_at: fb.end_at,
+                title: item.title.clone(),
+                bucket: item.bucket,
+                domain_lens: Some(item.domain_lens),
                 kind,
             });
         }
@@ -813,18 +637,11 @@ impl Engine {
     }
 }
 
-fn opt_text(v: Option<String>) -> Value {
-    match v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        Some(s) => Value::Text(s),
-        None => Value::Null,
-    }
-}
-
 /// Natural Neglect Decay visual contrast factor:
 /// - `EVIDENCE` nodes and `pinned` items never decay (1.0).
 /// - Off-duty buckets freeze decay (1.0).
-/// - `BET` lens decays faster (7-day half-fade) than `MAKER`/`MANAGER` (14-day fade).
-fn compute_freshness(
+/// - `BET` lens decays faster (7-day fade) than `MAKER`/`MANAGER` (14-day fade).
+pub fn compute_freshness(
     now: Timestamp,
     last_touched_at: &str,
     lens: DomainLens,
@@ -849,11 +666,6 @@ fn compute_freshness(
     1.0 - (ratio * 0.65)
 }
 
-/// Ranking hierarchy:
-/// 1. Mental Energy compatibility (exact match best, lower req okay, higher req penalized)
-/// 2. Long-Term Importance (3 -> 2 -> 1)
-/// 3. Urgency (has due_at today/soonest)
-/// 4. Pinned tie-breaker
 fn compare_rank(a: &Item, b: &Item, current_energy: EnergyLevel, today: &str) -> std::cmp::Ordering {
     let score = |item: &Item| -> (i32, i32, i32, i32) {
         let diff = item.energy_req.rank_value() - current_energy.rank_value();

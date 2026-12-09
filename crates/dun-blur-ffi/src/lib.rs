@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use dun_blur_core::{
-    Bucket, CoreError, DayMode, DeskSnapshot, DomainLens, EnergyLevel, Engine, Item, ItemStatus,
-    NewItemInput, NodeKind, RawDump, TimelineBlock, TimelineKind, TriageState,
+    Bucket, CoreError, DayMode, DeskSnapshot, DomainLens, EnergyLevel, Item, ItemStatus,
+    NewItemInput, NodeKind, RawDump, TimelineBlock, TimelineKind, TriageState, TursoEngine,
 };
 use thiserror::Error;
 use tokio::runtime::Runtime;
@@ -22,9 +22,7 @@ pub enum FfiError {
 impl From<CoreError> for FfiError {
     fn from(err: CoreError) -> Self {
         match err {
-            CoreError::Db(e) => FfiError::Storage {
-                detail: e.to_string(),
-            },
+            CoreError::Storage(detail) | CoreError::Llm(detail) => FfiError::Storage { detail },
             CoreError::InvalidInput(detail) => FfiError::InvalidInput { detail },
             CoreError::NotFound(detail) => FfiError::NotFound { detail },
         }
@@ -375,7 +373,7 @@ impl From<DeskSnapshot> for FfiDeskSnapshot {
 #[derive(uniffi::Object)]
 pub struct DunBlurEngine {
     rt: Runtime,
-    engine: Engine,
+    engine: TursoEngine,
 }
 
 #[uniffi::export]
@@ -389,7 +387,7 @@ impl DunBlurEngine {
             .map_err(|e| FfiError::Storage {
                 detail: e.to_string(),
             })?;
-        let engine = rt.block_on(Engine::open(&db_path))?;
+        let engine = rt.block_on(TursoEngine::open(&db_path))?;
         Ok(Arc::new(Self { rt, engine }))
     }
 

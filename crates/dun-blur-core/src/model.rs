@@ -313,3 +313,67 @@ pub struct DeskSnapshot {
     pub pending_decisions: Vec<RawDump>,
     pub total_raw_dumps: u32,
 }
+
+/// Raw persisted item row returned by `Storage` before `dun-blur-core` computes neglect decay.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredItem {
+    pub id: i64,
+    pub title: String,
+    pub bucket: Bucket,
+    pub domain_lens: DomainLens,
+    pub node_kind: NodeKind,
+    pub energy_req: EnergyLevel,
+    pub importance: i32,
+    pub pinned: bool,
+    pub status: ItemStatus,
+    pub waiting_on: Option<String>,
+    pub riskiest_bet: Option<String>,
+    pub breadcrumb: Option<String>,
+    pub workspace_ref: Option<String>,
+    pub due_at: Option<String>,
+    pub est_minutes: i32,
+    pub last_touched_at: String,
+}
+
+impl StoredItem {
+    pub fn with_freshness(self, freshness: f32) -> Item {
+        Item {
+            id: self.id,
+            title: self.title,
+            bucket: self.bucket,
+            domain_lens: self.domain_lens,
+            node_kind: self.node_kind,
+            energy_req: self.energy_req,
+            importance: self.importance,
+            pinned: self.pinned,
+            status: self.status,
+            waiting_on: self.waiting_on,
+            riskiest_bet: self.riskiest_bet,
+            breadcrumb: self.breadcrumb,
+            workspace_ref: self.workspace_ref,
+            due_at: self.due_at,
+            est_minutes: self.est_minutes,
+            last_touched_at: self.last_touched_at,
+            freshness,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HardAnchor {
+    pub id: String,
+    pub account_id: String,
+    pub bucket: Bucket,
+    pub title: String,
+    pub start_at: String,
+    pub end_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FluidBlock {
+    pub id: i64,
+    pub item_id: i64,
+    pub start_at: String,
+    pub end_at: String,
+    pub state: BlockState,
+}

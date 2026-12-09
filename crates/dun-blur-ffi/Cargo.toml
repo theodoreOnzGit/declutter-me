@@ -13,7 +13,7 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
-dun-blur-core = { path = "../dun-blur-core" }
+dun-blur-core = { path = "../dun-blur-core", features = ["turso-storage"] }
 tokio.workspace = true
 thiserror.workspace = true
 uniffi = { workspace = true, features = ["cli"] }
