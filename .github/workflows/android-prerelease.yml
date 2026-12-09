@@ -1,0 +1,64 @@
+name: Android Pre-Release APK
+
+on:
+  push:
+    tags:
+      - 'v*-dev.*'
+      - 'v*-alpha.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Pre-release tag (e.g. v0.1.0-dev.1)'
+        required: true
+        default: 'v0.1.0-dev.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+
+      - name: Setup Rust + aarch64-linux-android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Ensure Android NDK 27.2 is installed
+        run: |
+          if [ ! -d "${ANDROID_HOME}/ndk/27.2.12479018" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+          fi
+
+      - name: Build Android APK (Rust + UniFFI + Compose)
+        run: ./scripts/build-android-apk.sh
+
+      - name: Publish GitHub Pre-Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          APK_NAME="dun-blur-${TAG}-arm64-debug.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "${APK_NAME}"
+          gh release create "${TAG}" "${APK_NAME}" \
+            --target "${{ github.ref_name }}" \
+            --prerelease \
+            --title "dun-blur ${TAG} (Android arm64-v8a)" \
+            --notes "Pre-release Android build of **dun-blur** (Rust \`dun-blur-core\` on Turso + UniFFI + Kotlin/Jetpack Compose). Install on Android 8.0+ (arm64-v8a)."
