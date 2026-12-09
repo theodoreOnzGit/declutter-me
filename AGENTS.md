@@ -19,6 +19,7 @@
 ## Hard Rules
 
 - **No monetization content**: Nothing about monetization, pricing, payments, Play Store fees, or IAPs may ever be added to the repository (code, docs, README, releases) or GitHub Issues.
+- **Open-source license attribution**: All third-party dependencies (Rust crates, Kotlin/Gradle libraries, Web/JS packages, and third-party assets/palettes) must have their open-source licenses recorded in `THIRD_PARTY_LICENSES.md` with required copyright/license notices preserved. Update `THIRD_PARTY_LICENSES.md` (run `./scripts/generate-third-party-licenses.sh` for Rust crates) whenever dependencies are added, updated, or removed.
 
 ## UI & Cognitive Design Laws
 
