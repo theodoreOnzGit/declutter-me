@@ -10,7 +10,6 @@ import androidx.compose.ui.graphics.Color
 import com.dunblur.app.ThemePreference
 import com.dunblur.app.VaultProfile
 
-// Calm, zero-red-badge palettes with subtle Work (slate-indigo) vs Home (sage-teal) accent shift.
 private val WorkLightColors = lightColorScheme(
     primary = Color(0xFF3A5A78),
     onPrimary = Color(0xFFFFFFFF),

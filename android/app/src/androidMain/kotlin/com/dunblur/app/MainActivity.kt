@@ -6,30 +6,30 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dunblur.app.ui.DunBlurApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 class MainActivity : ComponentActivity() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var controller: DeskController
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
-        val filesDirPath = filesDir.absolutePath
+        controller = DeskController(
+            backend = AndroidRustBackend(filesDir.absolutePath),
+            scope = appScope,
+            ioDispatcher = Dispatchers.IO,
+        )
         setContent {
-            val vm: DeskViewModel = viewModel(
-                factory = object : ViewModelProvider.Factory {
-                    @Suppress("UNCHECKED_CAST")
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                        return DeskViewModel(filesDirPath) as T
-                    }
-                }
-            )
             DunBlurApp(
-                viewModel = vm,
+                controller = controller,
                 onSystemBarStyleChange = { darkTheme ->
                     val style = if (darkTheme) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
@@ -40,5 +40,11 @@ class MainActivity : ComponentActivity() {
                 },
             )
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        controller.dispose()
+        appScope.cancel()
     }
 }

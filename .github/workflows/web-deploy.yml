@@ -24,13 +24,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+
+      - name: Build Compose Multiplatform Web (Wasm)
+        working-directory: android
+        run: gradle :app:wasmJsBrowserDistribution
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
       - name: Upload web demo artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: web
+          path: android/app/build/dist/wasmJs/productionExecutable
 
       - name: Deploy to GitHub Pages
         id: deployment

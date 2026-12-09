@@ -23,11 +23,13 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# Android / UniFFI generated artifacts
+# Android / Compose Multiplatform / UniFFI generated artifacts
 android/.gradle/
 android/.kotlin/
+android/build/
+android/kotlin-js-store/
 android/app/build/
 android/local.properties
-android/app/src/main/jniLibs/
-android/app/src/main/java/uniffi/
+android/app/src/androidMain/jniLibs/
+android/app/src/androidMain/kotlin/uniffi/
 

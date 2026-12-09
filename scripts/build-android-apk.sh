@@ -20,7 +20,7 @@ echo "==> Building dun-blur-ffi for aarch64-linux-android (release)..."
 cd "${ROOT_DIR}"
 cargo build -p dun-blur-ffi --lib --release --target aarch64-linux-android
 
-JNILIBS_DIR="${ROOT_DIR}/android/app/src/main/jniLibs/arm64-v8a"
+JNILIBS_DIR="${ROOT_DIR}/android/app/src/androidMain/jniLibs/arm64-v8a"
 mkdir -p "${JNILIBS_DIR}"
 cp "${ROOT_DIR}/target/aarch64-linux-android/release/libdun_blur_ffi.so" "${JNILIBS_DIR}/libdun_blur_ffi.so"
 
@@ -28,11 +28,11 @@ echo "==> Generating Kotlin UniFFI bindings..."
 cargo run -p dun-blur-ffi --bin uniffi-bindgen -- generate \
     --library "${ROOT_DIR}/target/aarch64-linux-android/release/libdun_blur_ffi.so" \
     --language kotlin \
-    --out-dir "${ROOT_DIR}/android/app/src/main/java"
+    --out-dir "${ROOT_DIR}/android/app/src/androidMain/kotlin"
 
 echo "==> Building Android APK (assembleDebug)..."
 cd "${ROOT_DIR}/android"
-gradle assembleDebug
+gradle :app:assembleDebug
 
 APK_PATH="${ROOT_DIR}/android/app/build/outputs/apk/debug/app-debug.apk"
 echo "==> Done! Installable APK ready at: ${APK_PATH}"

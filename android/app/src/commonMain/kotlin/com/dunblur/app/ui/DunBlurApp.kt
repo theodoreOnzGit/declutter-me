@@ -2,6 +2,7 @@ package com.dunblur.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,20 +72,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.dunblur.app.DeskViewModel
+import com.dunblur.app.Bucket
+import com.dunblur.app.DayMode
+import com.dunblur.app.DeskController
+import com.dunblur.app.DeskSnapshotModel
+import com.dunblur.app.DomainLens
+import com.dunblur.app.EnergyLevel
+import com.dunblur.app.ItemModel
+import com.dunblur.app.RawDumpModel
 import com.dunblur.app.ThemePreference
+import com.dunblur.app.TimelineBlockModel
+import com.dunblur.app.TimelineKind
+import com.dunblur.app.TriageState
 import com.dunblur.app.VaultProfile
 import kotlinx.coroutines.delay
-import uniffi.dun_blur_ffi.FfiBucket
-import uniffi.dun_blur_ffi.FfiDayMode
-import uniffi.dun_blur_ffi.FfiDeskSnapshot
-import uniffi.dun_blur_ffi.FfiDomainLens
-import uniffi.dun_blur_ffi.FfiEnergyLevel
-import uniffi.dun_blur_ffi.FfiItem
-import uniffi.dun_blur_ffi.FfiRawDump
-import uniffi.dun_blur_ffi.FfiTimelineBlock
-import uniffi.dun_blur_ffi.FfiTimelineKind
-import uniffi.dun_blur_ffi.FfiTriageState
 
 private enum class Screen(val label: String) {
     DESK("Desk"),
@@ -94,10 +96,10 @@ private enum class Screen(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DunBlurApp(
-    viewModel: DeskViewModel,
+    controller: DeskController,
     onSystemBarStyleChange: (Boolean) -> Unit = {},
 ) {
-    val ui by viewModel.state.collectAsState()
+    val ui by controller.state.collectAsState()
     var currentScreen by remember { mutableStateOf(Screen.DESK) }
     var showMainMenu by remember { mutableStateOf(false) }
     var showQuickCapture by remember { mutableStateOf(false) }
@@ -108,7 +110,7 @@ fun DunBlurApp(
     LaunchedEffect(ui.toastMessage) {
         ui.toastMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
-            viewModel.clearToast()
+            controller.clearToast()
         }
     }
 
@@ -117,195 +119,203 @@ fun DunBlurApp(
         themePreference = ui.themePreference,
         onDarkThemeResolved = onSystemBarStyleChange,
     ) {
-        val focused = ui.focusedItem
-        if (focused != null) {
-            FocusModeScreen(
-                item = focused,
-                onQuickCapture = { showQuickCapture = true },
-                onExitWithBreadcrumb = { sentence, markDone ->
-                    viewModel.exitFocusWithBreadcrumb(focused.id, sentence, markDone)
-                },
-            )
-        } else {
-            Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                topBar = {
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background,
-                        ),
-                        title = {
-                            Text(
-                                text = when (currentScreen) {
-                                    Screen.DESK -> "dun-blur"
-                                    Screen.TIMELINE -> "Timeline"
-                                    Screen.VAULT -> "Vault"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                            )
-                        },
-                        actions = {
-                            IconButton(onClick = { showMainMenu = true }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Menu,
-                                    contentDescription = "Menu",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 460.dp),
+            ) {
+                val focused = ui.focusedItem
+                if (focused != null) {
+                    FocusModeScreen(
+                        item = focused,
+                        onQuickCapture = { showQuickCapture = true },
+                        onExitWithBreadcrumb = { sentence, markDone ->
+                            controller.exitFocusWithBreadcrumb(focused.id, sentence, markDone)
                         },
                     )
-                },
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding),
-                ) {
-                    val snapshot = ui.snapshot
-                    when {
-                        ui.loading -> {
-                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                        }
-                        ui.errorMessage != null -> {
-                            Column(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Text(
-                                    text = ui.errorMessage ?: "Error",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                Button(onClick = { viewModel.refresh() }) {
-                                    Text("Retry")
+                } else {
+                    Scaffold(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        topBar = {
+                            TopAppBar(
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.background,
+                                ),
+                                title = {
+                                    Text(
+                                        text = when (currentScreen) {
+                                            Screen.DESK -> "dun-blur"
+                                            Screen.TIMELINE -> "Timeline"
+                                            Screen.VAULT -> "Vault"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                    )
+                                },
+                                actions = {
+                                    IconButton(onClick = { showMainMenu = true }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Menu,
+                                            contentDescription = "Menu",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                },
+                            )
+                        },
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding),
+                        ) {
+                            val snapshot = ui.snapshot
+                            when {
+                                ui.loading -> {
+                                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                                }
+                                ui.errorMessage != null -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .align(Alignment.Center)
+                                            .padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Text(
+                                            text = ui.errorMessage ?: "Error",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        Spacer(Modifier.height(12.dp))
+                                        Button(onClick = { controller.refresh() }) {
+                                            Text("Retry")
+                                        }
+                                    }
+                                }
+                                snapshot != null -> {
+                                    when (currentScreen) {
+                                        Screen.DESK -> DeskGridScreen(
+                                            snapshot = snapshot,
+                                            onFocusItem = { controller.enterFocus(it) },
+                                            onOpenVault = { currentScreen = Screen.VAULT },
+                                            onEmptySlotTap = { showAddItemDialog = true },
+                                        )
+                                        Screen.TIMELINE -> TimelineScreen(
+                                            snapshot = snapshot,
+                                            onAcceptBlock = { controller.acceptBlock(it) },
+                                            onVetoBlock = { controller.vetoBlock(it) },
+                                            onOpenBriefing = { controller.openBriefing() },
+                                        )
+                                        Screen.VAULT -> VaultScreen(
+                                            snapshot = snapshot,
+                                            onFocusItem = { controller.enterFocus(it) },
+                                            onOpenAddItem = { showAddItemDialog = true },
+                                            onSeedSample = { controller.seedSampleDay() },
+                                            onOpenDecisions = { showDecisionSheet = true },
+                                        )
+                                    }
                                 }
                             }
                         }
-                        snapshot != null -> {
-                            when (currentScreen) {
-                                Screen.DESK -> DeskGridScreen(
-                                    snapshot = snapshot,
-                                    onFocusItem = { viewModel.enterFocus(it) },
-                                    onOpenVault = { currentScreen = Screen.VAULT },
-                                    onEmptySlotTap = { showAddItemDialog = true },
-                                )
-                                Screen.TIMELINE -> TimelineScreen(
-                                    snapshot = snapshot,
-                                    onAcceptBlock = { viewModel.acceptBlock(it) },
-                                    onVetoBlock = { viewModel.vetoBlock(it) },
-                                    onOpenBriefing = { viewModel.openBriefing() },
-                                )
-                                Screen.VAULT -> VaultScreen(
-                                    snapshot = snapshot,
-                                    onFocusItem = { viewModel.enterFocus(it) },
-                                    onOpenAddItem = { showAddItemDialog = true },
-                                    onSeedSample = { viewModel.seedSampleDay() },
-                                    onOpenDecisions = { showDecisionSheet = true },
-                                )
-                            }
-                        }
+                    }
+
+                    if (showMainMenu) {
+                        MainMenuSheet(
+                            currentScreen = currentScreen,
+                            currentProfile = ui.profile,
+                            currentTheme = ui.themePreference,
+                            pendingDecisionCount = ui.snapshot?.pendingDecisions?.size ?: 0,
+                            isEmptyVault = ui.snapshot?.let { it.topThree.isEmpty() && it.vaultItems.isEmpty() } ?: false,
+                            onSelectScreen = { screen ->
+                                currentScreen = screen
+                                showMainMenu = false
+                            },
+                            onQuickCapture = { text ->
+                                controller.captureRaw(text)
+                                showMainMenu = false
+                            },
+                            onOpenBriefing = {
+                                showMainMenu = false
+                                controller.openBriefing()
+                            },
+                            onSelectProfile = { profile ->
+                                controller.switchProfile(profile)
+                                showMainMenu = false
+                            },
+                            onSelectTheme = { pref ->
+                                controller.setThemePreference(pref)
+                            },
+                            onOpenDecisions = {
+                                showMainMenu = false
+                                showDecisionSheet = true
+                            },
+                            onSeedSample = {
+                                showMainMenu = false
+                                controller.seedSampleDay()
+                            },
+                            onDismiss = { showMainMenu = false },
+                        )
+                    }
+
+                    if (ui.showBriefing && ui.snapshot != null) {
+                        MorningBriefingDialog(
+                            snapshot = ui.snapshot!!,
+                            onSelectDayMode = { controller.setDayMode(it) },
+                            onSelectEnergy = { controller.setEnergy(it) },
+                            onAcceptBlock = { controller.acceptBlock(it) },
+                            onVetoBlock = { controller.vetoBlock(it) },
+                            onStartDay = { controller.startDay() },
+                            onDismiss = { controller.closeBriefing() },
+                        )
+                    }
+
+                    if (showDecisionSheet && ui.snapshot != null) {
+                        DecisionNeededSheet(
+                            dumps = ui.snapshot!!.pendingDecisions,
+                            onTriage = { dumpId, state, bucket, lens ->
+                                controller.triageDump(dumpId, state, bucket, lens)
+                            },
+                            onDismiss = { showDecisionSheet = false },
+                        )
+                    }
+
+                    if (showAddItemDialog) {
+                        AddItemDialog(
+                            defaultBucket = if (ui.profile == VaultProfile.WORK) Bucket.WORK else Bucket.FAMILY,
+                            onAdd = { title, bucket, lens, energy, imp, mins, cue ->
+                                controller.addQuickItem(title, bucket, lens, energy, imp, mins, cue)
+                                showAddItemDialog = false
+                            },
+                            onDismiss = { showAddItemDialog = false },
+                        )
                     }
                 }
-            }
 
-            if (showMainMenu) {
-                MainMenuSheet(
-                    currentScreen = currentScreen,
-                    currentProfile = ui.profile,
-                    currentTheme = ui.themePreference,
-                    pendingDecisionCount = ui.snapshot?.pendingDecisions?.size ?: 0,
-                    isEmptyVault = ui.snapshot?.let { it.topThree.isEmpty() && it.vaultItems.isEmpty() } ?: false,
-                    onSelectScreen = { screen ->
-                        currentScreen = screen
-                        showMainMenu = false
-                    },
-                    onQuickCapture = { text ->
-                        viewModel.captureRaw(text)
-                        showMainMenu = false
-                    },
-                    onOpenBriefing = {
-                        showMainMenu = false
-                        viewModel.openBriefing()
-                    },
-                    onSelectProfile = { profile ->
-                        viewModel.switchProfile(profile)
-                        showMainMenu = false
-                    },
-                    onSelectTheme = { pref ->
-                        viewModel.setThemePreference(pref)
-                    },
-                    onOpenDecisions = {
-                        showMainMenu = false
-                        showDecisionSheet = true
-                    },
-                    onSeedSample = {
-                        showMainMenu = false
-                        viewModel.seedSampleDay()
-                    },
-                    onDismiss = { showMainMenu = false },
-                )
+                if (showQuickCapture) {
+                    QuickCaptureSheet(
+                        onSubmit = { text ->
+                            controller.captureRaw(text)
+                            showQuickCapture = false
+                        },
+                        onDismiss = { showQuickCapture = false },
+                    )
+                }
             }
-
-            if (ui.showBriefing && ui.snapshot != null) {
-                MorningBriefingDialog(
-                    snapshot = ui.snapshot!!,
-                    onSelectDayMode = { viewModel.setDayMode(it) },
-                    onSelectEnergy = { viewModel.setEnergy(it) },
-                    onAcceptBlock = { viewModel.acceptBlock(it) },
-                    onVetoBlock = { viewModel.vetoBlock(it) },
-                    onStartDay = { viewModel.startDay() },
-                    onDismiss = { viewModel.closeBriefing() },
-                )
-            }
-
-            if (showDecisionSheet && ui.snapshot != null) {
-                DecisionNeededSheet(
-                    dumps = ui.snapshot!!.pendingDecisions,
-                    onTriage = { dumpId, state, bucket, lens ->
-                        viewModel.triageDump(dumpId, state, bucket, lens)
-                    },
-                    onDismiss = { showDecisionSheet = false },
-                )
-            }
-
-            if (showAddItemDialog) {
-                AddItemDialog(
-                    defaultBucket = if (ui.profile == VaultProfile.WORK) FfiBucket.WORK else FfiBucket.FAMILY,
-                    onAdd = { title, bucket, lens, energy, imp, mins, cue ->
-                        viewModel.addQuickItem(title, bucket, lens, energy, imp, mins, cue)
-                        showAddItemDialog = false
-                    },
-                    onDismiss = { showAddItemDialog = false },
-                )
-            }
-        }
-
-        if (showQuickCapture) {
-            QuickCaptureSheet(
-                onSubmit = { text ->
-                    viewModel.captureRaw(text)
-                    showQuickCapture = false
-                },
-                onDismiss = { showQuickCapture = false },
-            )
         }
     }
 }
 
-/**
- * Home Screen: Vertically centered 2×2 square grid.
- * Slots 1–3: Active Focus Squares (or subtle dashed placeholder so geometry never shifts).
- * Slot 4 (bottom-right): Greyed-out Vault preview square.
- */
 @Composable
 private fun DeskGridScreen(
-    snapshot: FfiDeskSnapshot,
-    onFocusItem: (FfiItem) -> Unit,
+    snapshot: DeskSnapshotModel,
+    onFocusItem: (ItemModel) -> Unit,
     onOpenVault: () -> Unit,
     onEmptySlotTap: () -> Unit,
 ) {
@@ -373,8 +383,8 @@ private fun DeskGridScreen(
 
 @Composable
 private fun DeskSlot(
-    item: FfiItem?,
-    onFocus: (FfiItem) -> Unit,
+    item: ItemModel?,
+    onFocus: (ItemModel) -> Unit,
     onEmptyTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -394,7 +404,7 @@ private fun DeskSlot(
 
 @Composable
 private fun ActiveFocusSquare(
-    item: FfiItem,
+    item: ItemModel,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -486,15 +496,15 @@ private fun EmptySquarePlaceholder(
 
 @Composable
 private fun VaultSquareTile(
-    vaultItems: List<FfiItem>,
-    vaultCount: UInt,
-    totalRawDumps: UInt,
+    vaultItems: List<ItemModel>,
+    vaultCount: Int,
+    totalRawDumps: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
     val preview = vaultItems.take(3)
-    val totalInVault = vaultCount.toInt() + totalRawDumps.toInt()
+    val totalInVault = vaultCount + totalRawDumps
 
     Box(
         modifier = modifier
@@ -583,7 +593,6 @@ private fun MainMenuSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Navigation Row: Desk · Timeline · Vault
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -598,7 +607,6 @@ private fun MainMenuSheet(
                 }
             }
 
-            // Quick Capture 1-line sink
             OutlinedTextField(
                 value = captureText,
                 onValueChange = { captureText = it },
@@ -607,9 +615,7 @@ private fun MainMenuSheet(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(
                     onDone = {
-                        if (captureText.isNotBlank()) {
-                            onQuickCapture(captureText)
-                        }
+                        if (captureText.isNotBlank()) onQuickCapture(captureText)
                     },
                 ),
                 trailingIcon = {
@@ -624,7 +630,6 @@ private fun MainMenuSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
-            // Controls: Morning Briefing + Decision Needed (if triggered)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -652,7 +657,6 @@ private fun MainMenuSheet(
                 }
             }
 
-            // Vault Profile Switcher: Work / Home
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -674,7 +678,6 @@ private fun MainMenuSheet(
                 }
             }
 
-            // Theme Toggle: Light / Dark / System
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -701,16 +704,16 @@ private fun MainMenuSheet(
 
 @Composable
 private fun TimelineBlockCard(
-    block: FfiTimelineBlock,
+    block: TimelineBlockModel,
     onAccept: (Long) -> Unit,
     onVeto: (Long) -> Unit,
 ) {
-    val isDraft = block.kind == FfiTimelineKind.FLUID_DRAFT
+    val isDraft = block.kind == TimelineKind.FLUID_DRAFT
     val outlineColor = MaterialTheme.colorScheme.primary
     val containerColor = when (block.kind) {
-        FfiTimelineKind.HARD_ANCHOR -> MaterialTheme.colorScheme.surfaceVariant
-        FfiTimelineKind.FLUID_ACCEPTED -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-        FfiTimelineKind.FLUID_DRAFT -> MaterialTheme.colorScheme.surface
+        TimelineKind.HARD_ANCHOR -> MaterialTheme.colorScheme.surfaceVariant
+        TimelineKind.FLUID_ACCEPTED -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        TimelineKind.FLUID_DRAFT -> MaterialTheme.colorScheme.surface
     }
 
     Box(
@@ -734,9 +737,9 @@ private fun TimelineBlockCard(
                     Text(
                         text = "${formatTimeRange(block.startAt, block.endAt)} · ${
                             when (block.kind) {
-                                FfiTimelineKind.HARD_ANCHOR -> "ANCHOR"
-                                FfiTimelineKind.FLUID_ACCEPTED -> "ACCEPTED"
-                                FfiTimelineKind.FLUID_DRAFT -> "PROPOSED"
+                                TimelineKind.HARD_ANCHOR -> "ANCHOR"
+                                TimelineKind.FLUID_ACCEPTED -> "ACCEPTED"
+                                TimelineKind.FLUID_DRAFT -> "PROPOSED"
                             }
                         }",
                         style = MaterialTheme.typography.labelSmall,
@@ -752,14 +755,14 @@ private fun TimelineBlockCard(
 
                 if (isDraft && block.fluidBlockId != null) {
                     Row {
-                        IconButton(onClick = { onAccept(block.fluidBlockId!!) }) {
+                        IconButton(onClick = { onAccept(block.fluidBlockId) }) {
                             Icon(
                                 Icons.Default.Check,
                                 contentDescription = "Accept",
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }
-                        IconButton(onClick = { onVeto(block.fluidBlockId!!) }) {
+                        IconButton(onClick = { onVeto(block.fluidBlockId) }) {
                             Icon(
                                 Icons.Default.Close,
                                 contentDescription = "Veto",
@@ -788,7 +791,7 @@ private fun TimelineBlockCard(
 
 @Composable
 private fun TimelineScreen(
-    snapshot: FfiDeskSnapshot,
+    snapshot: DeskSnapshotModel,
     onAcceptBlock: (Long) -> Unit,
     onVetoBlock: (Long) -> Unit,
     onOpenBriefing: () -> Unit,
@@ -836,8 +839,8 @@ private fun TimelineScreen(
 
 @Composable
 private fun VaultScreen(
-    snapshot: FfiDeskSnapshot,
-    onFocusItem: (FfiItem) -> Unit,
+    snapshot: DeskSnapshotModel,
+    onFocusItem: (ItemModel) -> Unit,
     onOpenAddItem: () -> Unit,
     onSeedSample: () -> Unit,
     onOpenDecisions: () -> Unit,
@@ -903,7 +906,7 @@ private fun VaultScreen(
 }
 
 @Composable
-private fun VaultItemRow(item: FfiItem, onClick: () -> Unit) {
+private fun VaultItemRow(item: ItemModel, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -939,7 +942,7 @@ private fun VaultItemRow(item: FfiItem, onClick: () -> Unit) {
 
 @Composable
 private fun FocusModeScreen(
-    item: FfiItem,
+    item: ItemModel,
     onQuickCapture: () -> Unit,
     onExitWithBreadcrumb: (String, Boolean) -> Unit,
 ) {
@@ -954,8 +957,8 @@ private fun FocusModeScreen(
         }
     }
 
-    val mins = elapsedSeconds / 60
-    val secs = elapsedSeconds % 60
+    val mins = (elapsedSeconds / 60).toString().padStart(2, '0')
+    val secs = (elapsedSeconds % 60).toString().padStart(2, '0')
 
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
         Column(
@@ -976,7 +979,7 @@ private fun FocusModeScreen(
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = "%02d:%02d".format(mins, secs),
+                    text = "$mins:$secs",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1151,9 +1154,9 @@ private fun QuickCaptureSheet(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MorningBriefingDialog(
-    snapshot: FfiDeskSnapshot,
-    onSelectDayMode: (FfiDayMode) -> Unit,
-    onSelectEnergy: (FfiEnergyLevel) -> Unit,
+    snapshot: DeskSnapshotModel,
+    onSelectDayMode: (DayMode) -> Unit,
+    onSelectEnergy: (EnergyLevel) -> Unit,
     onAcceptBlock: (Long) -> Unit,
     onVetoBlock: (Long) -> Unit,
     onStartDay: () -> Unit,
@@ -1166,7 +1169,7 @@ private fun MorningBriefingDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Day Mode", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FfiDayMode.entries.forEach { mode ->
+                    DayMode.entries.forEach { mode ->
                         FilterChip(
                             selected = snapshot.dayMode == mode,
                             onClick = { onSelectDayMode(mode) },
@@ -1177,7 +1180,7 @@ private fun MorningBriefingDialog(
 
                 Text("Mental Energy", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FfiEnergyLevel.entries.forEach { energy ->
+                    EnergyLevel.entries.forEach { energy ->
                         FilterChip(
                             selected = snapshot.energyLevel == energy,
                             onClick = { onSelectEnergy(energy) },
@@ -1216,8 +1219,8 @@ private fun MorningBriefingDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DecisionNeededSheet(
-    dumps: List<FfiRawDump>,
-    onTriage: (Long, FfiTriageState, FfiBucket?, FfiDomainLens?) -> Unit,
+    dumps: List<RawDumpModel>,
+    onTriage: (Long, TriageState, Bucket?, DomainLens?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -1243,14 +1246,14 @@ private fun DecisionNeededSheet(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
-                                    onTriage(top.id, FfiTriageState.ACTION, FfiBucket.WORK, FfiDomainLens.MAKER)
+                                    onTriage(top.id, TriageState.ACTION, Bucket.WORK, DomainLens.MAKER)
                                 },
                             ) {
                                 Text("Make Active")
                             }
                             OutlinedButton(
                                 onClick = {
-                                    onTriage(top.id, FfiTriageState.FYI, null, null)
+                                    onTriage(top.id, TriageState.FYI, null, null)
                                 },
                             ) {
                                 Text("Keep as FYI")
@@ -1266,13 +1269,13 @@ private fun DecisionNeededSheet(
 
 @Composable
 private fun AddItemDialog(
-    defaultBucket: FfiBucket,
-    onAdd: (String, FfiBucket, FfiDomainLens, FfiEnergyLevel, Int, Int, String?) -> Unit,
+    defaultBucket: Bucket,
+    onAdd: (String, Bucket, DomainLens, EnergyLevel, Int, Int, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var title by remember { mutableStateOf("") }
-    var lens by remember { mutableStateOf(FfiDomainLens.MAKER) }
-    var energy by remember { mutableStateOf(FfiEnergyLevel.STEADY) }
+    var lens by remember { mutableStateOf(DomainLens.MAKER) }
+    var energy by remember { mutableStateOf(EnergyLevel.STEADY) }
     var estMinutes by remember { mutableIntStateOf(60) }
     var cue by remember { mutableStateOf("") }
 
@@ -1289,7 +1292,7 @@ private fun AddItemDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FfiDomainLens.entries.forEach { l ->
+                    DomainLens.entries.forEach { l ->
                         FilterChip(
                             selected = lens == l,
                             onClick = { lens = l },
@@ -1298,7 +1301,7 @@ private fun AddItemDialog(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FfiEnergyLevel.entries.forEach { e ->
+                    EnergyLevel.entries.forEach { e ->
                         FilterChip(
                             selected = energy == e,
                             onClick = { energy = e },
@@ -1307,9 +1310,9 @@ private fun AddItemDialog(
                     }
                 }
                 val cueLabel = when (lens) {
-                    FfiDomainLens.MAKER -> "Workspace / repo (optional)"
-                    FfiDomainLens.MANAGER -> "Waiting on (optional)"
-                    FfiDomainLens.BET -> "1-line riskiest bet (optional)"
+                    DomainLens.MAKER -> "Workspace / repo (optional)"
+                    DomainLens.MANAGER -> "Waiting on (optional)"
+                    DomainLens.BET -> "1-line riskiest bet (optional)"
                 }
                 OutlinedTextField(
                     value = cue,
@@ -1334,23 +1337,23 @@ private fun AddItemDialog(
     )
 }
 
-private fun dayModeLabel(mode: FfiDayMode): String = when (mode) {
-    FfiDayMode.WORK_DAY -> "Work Day"
-    FfiDayMode.FAMILY_DAY -> "Family Day"
-    FfiDayMode.HOLIDAY -> "Holiday"
-    FfiDayMode.REST_DAY -> "Rest Day"
+private fun dayModeLabel(mode: DayMode): String = when (mode) {
+    DayMode.WORK_DAY -> "Work Day"
+    DayMode.FAMILY_DAY -> "Family Day"
+    DayMode.HOLIDAY -> "Holiday"
+    DayMode.REST_DAY -> "Rest Day"
 }
 
-private fun energyLabel(energy: FfiEnergyLevel): String = when (energy) {
-    FfiEnergyLevel.DEEP -> "Deep"
-    FfiEnergyLevel.STEADY -> "Steady"
-    FfiEnergyLevel.LOW -> "Low"
+private fun energyLabel(energy: EnergyLevel): String = when (energy) {
+    EnergyLevel.DEEP -> "Deep"
+    EnergyLevel.STEADY -> "Steady"
+    EnergyLevel.LOW -> "Low"
 }
 
-private fun lensLabel(lens: FfiDomainLens): String = when (lens) {
-    FfiDomainLens.MAKER -> "MAKER"
-    FfiDomainLens.MANAGER -> "MANAGER"
-    FfiDomainLens.BET -> "BET"
+private fun lensLabel(lens: DomainLens): String = when (lens) {
+    DomainLens.MAKER -> "MAKER"
+    DomainLens.MANAGER -> "MANAGER"
+    DomainLens.BET -> "BET"
 }
 
 private fun formatTimeRange(startIso: String, endIso: String): String {
