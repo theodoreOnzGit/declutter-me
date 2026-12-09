@@ -1,0 +1,19 @@
+[package]
+name = "dun-blur-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dun_blur_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+dun-blur-core = { path = "../dun-blur-core" }
+tokio.workspace = true
+thiserror.workspace = true
+uniffi = { workspace = true, features = ["cli"] }
