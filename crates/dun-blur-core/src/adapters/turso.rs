@@ -395,6 +395,24 @@ impl Storage for TursoStorage {
         Ok(updated > 0)
     }
 
+    async fn update_item_pinned(
+        &self,
+        item_id: i64,
+        pinned: bool,
+        touched_at: &str,
+    ) -> Result<bool> {
+        let pinned_int: i64 = if pinned { 1 } else { 0 };
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE items SET pinned = ?1, last_touched_at = ?2 WHERE id = ?3",
+                (pinned_int, touched_at, item_id),
+            )
+            .await
+            .map_err(map_err)?;
+        Ok(updated > 0)
+    }
+
     async fn hard_delete_items(&self, item_ids: &[i64]) -> Result<u64> {
         let mut deleted = 0u64;
         for &id in item_ids {

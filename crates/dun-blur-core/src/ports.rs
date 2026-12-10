@@ -85,6 +85,12 @@ pub trait Storage: Send + Sync {
         aliases: &[String],
         touched_at: &str,
     ) -> Result<bool>;
+    async fn update_item_pinned(
+        &self,
+        item_id: i64,
+        pinned: bool,
+        touched_at: &str,
+    ) -> Result<bool>;
     async fn hard_delete_items(&self, item_ids: &[i64]) -> Result<u64>;
 
     async fn load_daily_state(&self, date: &str) -> Result<(DayMode, EnergyLevel, bool)>;

@@ -574,4 +574,82 @@ END:VCALENDAR\r\n";
         assert_eq!(bin.len(), 1);
         assert_eq!(bin[0].item_id, bet_id);
     }
+
+    #[tokio::test]
+    async fn android_wiring_pin_unveto_undo_triage_and_scoped_parent_work() {
+        let engine = Engine::with_storage(InMemoryStorage::new());
+        let today = "2026-12-09";
+        engine.seed_sample_day(today).await.unwrap();
+
+        // 1. scoped_parent_id in submit_intake attaches child under parent
+        let snap0 = engine.get_desk_snapshot(today).await.unwrap();
+        let parent_id = snap0.top_three[0].id;
+        let scoped = IntakeBundle {
+            text: Some("Write FFI verification script".into()),
+            attachments: vec![],
+            scoped_parent_id: Some(parent_id),
+            vault_profile: "work".into(),
+        };
+        let child_id = match engine.submit_intake(&scoped, &[]).await.unwrap() {
+            TriageOutcome::AutoCreated { item_id, .. } => item_id,
+            other => panic!("expected AutoCreated for scoped intake, got {other:?}"),
+        };
+        let path = engine.get_parent_path(child_id).await.unwrap();
+        assert_eq!(path.len(), 1);
+        assert_eq!(path[0].item_id, parent_id);
+
+        // 2. toggle_pin_to_desk toggles pinned and switches status Active <-> Parked
+        let item_before = engine.storage().get_item(child_id).await.unwrap().unwrap();
+        assert!(!item_before.pinned);
+        assert_eq!(item_before.status, ItemStatus::Active);
+
+        let now_pinned = engine.toggle_pin_to_desk(child_id).await.unwrap();
+        assert!(now_pinned);
+        let after_pin = engine.storage().get_item(child_id).await.unwrap().unwrap();
+        assert!(after_pin.pinned);
+        assert_eq!(after_pin.status, ItemStatus::Active);
+
+        let now_unpinned = engine.toggle_pin_to_desk(child_id).await.unwrap();
+        assert!(!now_unpinned);
+        let after_unpin = engine.storage().get_item(child_id).await.unwrap().unwrap();
+        assert!(!after_unpin.pinned);
+        assert_eq!(after_unpin.status, ItemStatus::Parked);
+
+        // 3. unveto_fluid_block restores Vetoed -> Draft
+        let draft = snap0
+            .timeline
+            .iter()
+            .find(|b| b.kind == TimelineKind::FluidDraft)
+            .expect("expected initial FluidDraft block");
+        let fb_id = draft.fluid_block_id.unwrap();
+        engine.veto_fluid_block(today, fb_id).await.unwrap();
+        let snap_vetoed = engine.get_desk_snapshot(today).await.unwrap();
+        assert!(!snap_vetoed.timeline.iter().any(|b| b.fluid_block_id == Some(fb_id)));
+
+        engine.unveto_fluid_block(fb_id).await.unwrap();
+        let snap_unvetoed = engine.get_desk_snapshot(today).await.unwrap();
+        let restored_block = snap_unvetoed
+            .timeline
+            .iter()
+            .find(|b| b.fluid_block_id == Some(fb_id))
+            .expect("unvetoed block should return to timeline");
+        assert_eq!(restored_block.kind, TimelineKind::FluidDraft);
+
+        // 4. undo_triage_raw_dump restores Untriaged and deletes promoted item if ACTION
+        let dump_id = engine.capture_raw("Draft quarterly retro notes").await.unwrap();
+        let promoted_id = engine
+            .triage_raw_dump(dump_id, TriageState::Action, Some(Bucket::Work), Some(DomainLens::Manager))
+            .await
+            .unwrap()
+            .expect("ACTION triage should promote an item");
+        assert!(engine.storage().get_item(promoted_id).await.unwrap().is_some());
+        assert!(engine.list_untriaged_dumps().await.unwrap().is_empty());
+
+        engine.undo_triage_raw_dump(dump_id).await.unwrap();
+        assert!(engine.storage().get_item(promoted_id).await.unwrap().is_none());
+        let untriaged = engine.list_untriaged_dumps().await.unwrap();
+        assert_eq!(untriaged.len(), 1);
+        assert_eq!(untriaged[0].id, dump_id);
+        assert_eq!(untriaged[0].triage_state, TriageState::Untriaged);
+    }
 }

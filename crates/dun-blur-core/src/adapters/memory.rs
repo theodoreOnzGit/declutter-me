@@ -269,6 +269,21 @@ impl Storage for InMemoryStorage {
         Ok(false)
     }
 
+    async fn update_item_pinned(
+        &self,
+        item_id: i64,
+        pinned: bool,
+        touched_at: &str,
+    ) -> Result<bool> {
+        let mut s = self.lock()?;
+        if let Some(item) = s.items.iter_mut().find(|i| i.id == item_id) {
+            item.pinned = pinned;
+            item.last_touched_at = touched_at.to_string();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     async fn hard_delete_items(&self, item_ids: &[i64]) -> Result<u64> {
         if item_ids.is_empty() {
             return Ok(0);

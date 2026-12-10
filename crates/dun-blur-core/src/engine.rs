@@ -84,6 +84,13 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
         &self.llm
     }
 
+    /// Whole days (rounded up) from the engine clock until `then_iso`; negative if past.
+    pub fn days_until(&self, then_iso: &str) -> Option<i64> {
+        let then: Timestamp = then_iso.parse().ok()?;
+        let secs = then.as_second() - self.clock.now().as_second();
+        Some((secs + 86_399).div_euclid(86_400))
+    }
+
     fn now_iso(&self) -> String {
         self.clock.now().to_string()
     }
@@ -521,6 +528,10 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
             )
             .await?;
 
+        if let Some(parent_id) = bundle.scoped_parent_id {
+            self.reparent_item(item_id, Some(parent_id)).await?;
+        }
+
         Ok(TriageOutcome::AutoCreated {
             item_id,
             title,
@@ -640,6 +651,48 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
         if !updated {
             return Err(CoreError::NotFound(format!("item {item_id}")));
         }
+        Ok(())
+    }
+
+    /// Toggle "Pin to Desk". Pinning re-activates the item so it competes for the Top 3;
+    /// unpinning parks it back in the Vault (mirrors the web demo behaviour).
+    /// Returns the new pinned state.
+    pub async fn toggle_pin_to_desk(&self, item_id: i64) -> Result<bool> {
+        let Some(item) = self.storage.get_item(item_id).await? else {
+            return Err(CoreError::NotFound(format!("item {item_id}")));
+        };
+        let now = self.now_iso();
+        let pinned = !item.pinned;
+        self.storage.update_item_pinned(item_id, pinned, &now).await?;
+        let status = if pinned { ItemStatus::Active } else { ItemStatus::Parked };
+        self.storage.update_item_status(item_id, status, &now).await?;
+        Ok(pinned)
+    }
+
+    /// Undo for a vetoed suggestion: `VETOED` -> `DRAFT`.
+    pub async fn unveto_fluid_block(&self, block_id: i64) -> Result<()> {
+        let updated = self
+            .storage
+            .update_fluid_block_state(block_id, BlockState::Draft)
+            .await?;
+        if !updated {
+            return Err(CoreError::NotFound(format!("fluid_block {block_id}")));
+        }
+        Ok(())
+    }
+
+    /// Undo for triage: returns the dump to `UNTRIAGED`. If triage had promoted it to an
+    /// item, that freshly created item is removed (the dump text is preserved).
+    pub async fn undo_triage_raw_dump(&self, dump_id: i64) -> Result<()> {
+        let Some(dump) = self.storage.get_raw_dump(dump_id).await? else {
+            return Err(CoreError::NotFound(format!("raw_dump {dump_id}")));
+        };
+        if let Some(item_id) = dump.linked_item {
+            self.storage.hard_delete_items(&[item_id]).await?;
+        }
+        self.storage
+            .update_raw_dump_triage(dump_id, TriageState::Untriaged, None)
+            .await?;
         Ok(())
     }
 

@@ -1,13 +1,22 @@
 package com.dunblur.app
 
 import uniffi.dun_blur_ffi.DunBlurEngine
+import uniffi.dun_blur_ffi.FfiBacklinkRef
 import uniffi.dun_blur_ffi.FfiBucket
+import uniffi.dun_blur_ffi.FfiClarificationQuestion
 import uniffi.dun_blur_ffi.FfiDayMode
+import uniffi.dun_blur_ffi.FfiDecayReviewPrompt
 import uniffi.dun_blur_ffi.FfiDeskSnapshot
 import uniffi.dun_blur_ffi.FfiDomainLens
 import uniffi.dun_blur_ffi.FfiEnergyLevel
+import uniffi.dun_blur_ffi.FfiIntakeOutcome
 import uniffi.dun_blur_ffi.FfiItem
+import uniffi.dun_blur_ffi.FfiLifecycleState
+import uniffi.dun_blur_ffi.FfiPathSegment
 import uniffi.dun_blur_ffi.FfiRawDump
+import uniffi.dun_blur_ffi.FfiRecycleBinEntry
+import uniffi.dun_blur_ffi.FfiRetentionChoice
+import uniffi.dun_blur_ffi.FfiSymbolSpan
 import uniffi.dun_blur_ffi.FfiTimelineBlock
 import uniffi.dun_blur_ffi.FfiTimelineKind
 import uniffi.dun_blur_ffi.FfiTriageState
@@ -16,6 +25,7 @@ import java.time.LocalDate
 
 class AndroidRustBackend(private val filesDirPath: String) : DunBlurBackend {
     private var engine: DunBlurEngine? = null
+    private var activeProfile: VaultProfile = VaultProfile.WORK
 
     private fun requireEngine(): DunBlurEngine =
         engine ?: error("Vault engine is not open")
@@ -24,6 +34,7 @@ class AndroidRustBackend(private val filesDirPath: String) : DunBlurBackend {
 
     override fun openProfile(profile: VaultProfile) {
         engine?.close()
+        activeProfile = profile
         val dbPath = File(filesDirPath, profile.dbFileName).absolutePath
         engine = DunBlurEngine.open(dbPath)
     }
@@ -53,6 +64,10 @@ class AndroidRustBackend(private val filesDirPath: String) : DunBlurBackend {
 
     override fun vetoBlock(date: String, blockId: Long) {
         requireEngine().vetoFluidBlock(date, blockId)
+    }
+
+    override fun unvetoBlock(blockId: Long) {
+        requireEngine().unvetoFluidBlock(blockId)
     }
 
     override fun completeBriefing(date: String) {
@@ -104,6 +119,69 @@ class AndroidRustBackend(private val filesDirPath: String) : DunBlurBackend {
         requireEngine().triageRawDump(dumpId, state.toFfi(), bucket?.toFfi(), lens?.toFfi())
     }
 
+    override fun undoTriageDump(dumpId: Long) {
+        requireEngine().undoTriageRawDump(dumpId)
+    }
+
+    override fun onOpenNode(itemId: Long): Boolean =
+        requireEngine().onOpenNode(itemId)
+
+    override fun updateItemTitleAndNote(itemId: Long, title: String, note: String) {
+        requireEngine().updateItemTitleAndNote(itemId, title, note)
+    }
+
+    override fun reparentItem(itemId: Long, newParentId: Long?) {
+        requireEngine().reparentItem(itemId, newParentId)
+    }
+
+    override fun updateItemAliases(itemId: Long, aliases: List<String>) {
+        requireEngine().updateItemAliases(itemId, aliases)
+    }
+
+    override fun togglePinToDesk(itemId: Long) {
+        requireEngine().togglePinToDesk(itemId)
+    }
+
+    override fun getParentPath(itemId: Long): List<PathSegmentModel> =
+        requireEngine().getParentPath(itemId).map { it.toModel() }
+
+    override fun resolveSymbolSpans(selfItemId: Long, text: String): List<SymbolSpanModel> =
+        requireEngine().resolveSymbolSpans(selfItemId, text).map { it.toModel() }
+
+    override fun findReferences(targetItemId: Long): List<BacklinkRefModel> =
+        requireEngine().findReferences(targetItemId).map { it.toModel() }
+
+    override fun resolveUnreviewedCheck(itemId: Long, stillImportant: Boolean) {
+        requireEngine().resolveUnreviewedCheck(itemId, stillImportant)
+    }
+
+    override fun resolveRetentionCheck(itemId: Long, choice: RetentionChoiceModel) {
+        requireEngine().resolveRetentionCheck(itemId, choice.toFfi())
+    }
+
+    override fun listRecycleBin(): List<RecycleBinEntryModel> =
+        requireEngine().listRecycleBin().map { it.toModel() }
+
+    override fun restoreFromRecycleBin(itemId: Long) {
+        requireEngine().restoreFromRecycleBin(itemId)
+    }
+
+    override fun emptyRecycleBin() {
+        requireEngine().emptyRecycleBin()
+    }
+
+    override fun submitIntake(
+        text: String,
+        scopedParentId: Long?,
+        answers: Map<String, String>,
+    ): IntakeOutcomeModel =
+        requireEngine().submitIntake(
+            text = text,
+            scopedParentId = scopedParentId,
+            vaultProfile = activeProfile.name.lowercase(),
+            answers = answers,
+        ).toModel()
+
     override fun close() {
         engine?.close()
         engine = null
@@ -121,6 +199,8 @@ private fun FfiDeskSnapshot.toModel() = DeskSnapshotModel(
     vaultCount = vaultCount.toInt(),
     pendingDecisions = pendingDecisions.map { it.toModel() },
     totalRawDumps = totalRawDumps.toInt(),
+    dueDecayReviews = dueDecayReviews.map { it.toModel() },
+    recycleBinCount = recycleBinCount.toInt(),
 )
 
 private fun FfiItem.toModel() = ItemModel(
@@ -136,6 +216,11 @@ private fun FfiItem.toModel() = ItemModel(
     workspaceRef = workspaceRef,
     estMinutes = estMinutes,
     freshness = freshness,
+    pinned = pinned,
+    lifecycleState = lifecycleState.toModel(),
+    daysUntilExpiry = daysUntilExpiry,
+    parentId = parentId,
+    aliases = aliases,
 )
 
 private fun FfiTimelineBlock.toModel() = TimelineBlockModel(
@@ -152,6 +237,65 @@ private fun FfiRawDump.toModel() = RawDumpModel(
     content = content,
     triageState = triageState.toModel(),
 )
+
+private fun FfiPathSegment.toModel() = PathSegmentModel(
+    itemId = itemId,
+    title = title,
+)
+
+private fun FfiSymbolSpan.toModel() = SymbolSpanModel(
+    startIndex = startIndex.toInt(),
+    endIndex = endIndex.toInt(),
+    targetItemId = targetItemId,
+    matchedText = matchedText,
+)
+
+private fun FfiBacklinkRef.toModel() = BacklinkRefModel(
+    sourceItemId = sourceItemId,
+    sourceTitle = sourceTitle,
+    snippet = snippet,
+)
+
+private fun FfiDecayReviewPrompt.toModel() = DecayReviewPromptModel(
+    itemId = itemId,
+    title = title,
+    isUnreviewed7Day = isUnreviewed,
+    ageDays = ageDays,
+)
+
+private fun FfiRecycleBinEntry.toModel() = RecycleBinEntryModel(
+    itemId = itemId,
+    title = title,
+    daysRemaining = daysRemaining,
+)
+
+private fun FfiClarificationQuestion.toModel() = ClarificationQuestionModel(
+    id = id,
+    prompt = prompt,
+    options = options,
+    allowOther = allowOther,
+)
+
+private fun FfiIntakeOutcome.toModel(): IntakeOutcomeModel = when (this) {
+    is FfiIntakeOutcome.NeedsClarification ->
+        IntakeOutcomeModel.NeedsClarification(questions.map { it.toModel() })
+    is FfiIntakeOutcome.AutoCreated ->
+        IntakeOutcomeModel.AutoCreated(itemId = itemId, title = title)
+}
+
+private fun FfiLifecycleState.toModel() = when (this) {
+    FfiLifecycleState.UNREVIEWED -> LifecycleStateModel.UNREVIEWED
+    FfiLifecycleState.ACTIVE -> LifecycleStateModel.ACTIVE
+    FfiLifecycleState.PERMANENT -> LifecycleStateModel.PERMANENT
+    FfiLifecycleState.RECYCLE_BIN -> LifecycleStateModel.RECYCLE_BIN
+}
+
+private fun RetentionChoiceModel.toFfi() = when (this) {
+    RetentionChoiceModel.DELETE -> FfiRetentionChoice.DELETE
+    RetentionChoiceModel.DEFER_60D -> FfiRetentionChoice.DEFER60_DAYS
+    RetentionChoiceModel.DEFER_2Y -> FfiRetentionChoice.DEFER2_YEARS
+    RetentionChoiceModel.MAKE_PERMANENT -> FfiRetentionChoice.MAKE_PERMANENT
+}
 
 private fun FfiBucket.toModel() = when (this) {
     FfiBucket.FAMILY -> Bucket.FAMILY
