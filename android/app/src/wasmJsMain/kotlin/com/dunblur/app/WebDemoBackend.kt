@@ -65,7 +65,7 @@ class WebDemoBackend : DunBlurBackend {
 
     override fun todayIsoDate(): String = "2026-12-09"
 
-    override fun openProfile(profile: VaultProfile) {
+    override suspend fun openProfile(profile: VaultProfile) {
         activeProfile = profile
         if (!stores.containsKey(profile)) {
             stores[profile] = createSeededStore(profile, todayIsoDate())
@@ -75,7 +75,7 @@ class WebDemoBackend : DunBlurBackend {
     private fun store(): ProfileStore =
         stores.getOrPut(activeProfile) { createSeededStore(activeProfile, todayIsoDate()) }
 
-    override fun getDeskSnapshot(date: String): DeskSnapshotModel {
+    override suspend fun getDeskSnapshot(date: String): DeskSnapshotModel {
         val s = store()
         val liveItems = s.items.filter {
             it.status != "DONE" && it.lifecycleState != LifecycleStateModel.RECYCLE_BIN
@@ -172,55 +172,55 @@ class WebDemoBackend : DunBlurBackend {
         )
     }
 
-    override fun captureRaw(text: String) {
+    override suspend fun captureRaw(text: String) {
         val s = store()
         s.dumps.add(0, DemoDump(id = s.nextId++, content = text.trim()))
     }
 
-    override fun seedSampleDay(date: String) {
+    override suspend fun seedSampleDay(date: String) {
         stores[activeProfile] = createSeededStore(activeProfile, date)
     }
 
-    override fun setDayMode(date: String, mode: DayMode) {
+    override suspend fun setDayMode(date: String, mode: DayMode) {
         store().dayMode = mode
     }
 
-    override fun setEnergy(date: String, energy: EnergyLevel) {
+    override suspend fun setEnergy(date: String, energy: EnergyLevel) {
         store().energy = energy
     }
 
-    override fun acceptBlock(blockId: Long) {
+    override suspend fun acceptBlock(blockId: Long) {
         store().blocks.find { it.id == blockId }?.state = "ACCEPTED"
     }
 
-    override fun vetoBlock(date: String, blockId: Long) {
+    override suspend fun vetoBlock(date: String, blockId: Long) {
         store().blocks.find { it.id == blockId }?.state = "VETOED"
     }
 
-    override fun unvetoBlock(blockId: Long) {
+    override suspend fun unvetoBlock(blockId: Long) {
         store().blocks.find { it.id == blockId }?.state = "DRAFT"
     }
 
-    override fun completeBriefing(date: String) {
+    override suspend fun completeBriefing(date: String) {
         store().briefingCompleted = true
     }
 
-    override fun saveBreadcrumb(itemId: Long, sentence: String) {
+    override suspend fun saveBreadcrumb(itemId: Long, sentence: String) {
         store().items.find { it.id == itemId }?.let {
             it.breadcrumb = sentence.trim()
             it.freshness = 1.0f
         }
     }
 
-    override fun completeItem(itemId: Long) {
+    override suspend fun completeItem(itemId: Long) {
         store().items.find { it.id == itemId }?.status = "DONE"
     }
 
-    override fun restoreItem(itemId: Long) {
+    override suspend fun restoreItem(itemId: Long) {
         store().items.find { it.id == itemId }?.status = "ACTIVE"
     }
 
-    override fun addQuickItem(
+    override suspend fun addQuickItem(
         title: String,
         bucket: Bucket,
         lens: DomainLens,
@@ -249,7 +249,7 @@ class WebDemoBackend : DunBlurBackend {
         )
     }
 
-    override fun triageDump(dumpId: Long, state: TriageState, bucket: Bucket?, lens: DomainLens?) {
+    override suspend fun triageDump(dumpId: Long, state: TriageState, bucket: Bucket?, lens: DomainLens?) {
         val s = store()
         val dump = s.dumps.find { it.id == dumpId } ?: return
         dump.state = state
@@ -268,13 +268,13 @@ class WebDemoBackend : DunBlurBackend {
         }
     }
 
-    override fun undoTriageDump(dumpId: Long) {
+    override suspend fun undoTriageDump(dumpId: Long) {
         store().dumps.find { it.id == dumpId }?.state = TriageState.UNTRIAGED
     }
 
     // --- Task Set 3: Node Card CRUD, LSP Symbol Table, Decay-by-Default, Recycle Bin & Auto-Create Intake ---
 
-    override fun onOpenNode(itemId: Long): Boolean {
+    override suspend fun onOpenNode(itemId: Long): Boolean {
         val item = store().items.find { it.id == itemId } ?: return false
         if (item.lifecycleState == LifecycleStateModel.UNREVIEWED) {
             item.lifecycleState = LifecycleStateModel.ACTIVE
@@ -284,7 +284,7 @@ class WebDemoBackend : DunBlurBackend {
         return false
     }
 
-    override fun updateItemTitleAndNote(itemId: Long, title: String, note: String) {
+    override suspend fun updateItemTitleAndNote(itemId: Long, title: String, note: String) {
         store().items.find { it.id == itemId }?.let {
             it.title = title.trim()
             it.breadcrumb = note.trim().ifEmpty { null }
@@ -292,7 +292,7 @@ class WebDemoBackend : DunBlurBackend {
         }
     }
 
-    override fun reparentItem(itemId: Long, newParentId: Long?) {
+    override suspend fun reparentItem(itemId: Long, newParentId: Long?) {
         val s = store()
         val item = s.items.find { it.id == itemId } ?: return
         if (newParentId == itemId) return
@@ -306,13 +306,13 @@ class WebDemoBackend : DunBlurBackend {
         item.parentId = newParentId
     }
 
-    override fun updateItemAliases(itemId: Long, aliases: List<String>) {
+    override suspend fun updateItemAliases(itemId: Long, aliases: List<String>) {
         store().items.find { it.id == itemId }?.let {
             it.aliases = aliases.map { a -> a.trim() }.filter { a -> a.length >= 3 }.distinct()
         }
     }
 
-    override fun togglePinToDesk(itemId: Long) {
+    override suspend fun togglePinToDesk(itemId: Long) {
         store().items.find { it.id == itemId }?.let {
             it.pinned = !it.pinned
             if (it.pinned) {
@@ -323,7 +323,7 @@ class WebDemoBackend : DunBlurBackend {
         }
     }
 
-    override fun getParentPath(itemId: Long): List<PathSegmentModel> {
+    override suspend fun getParentPath(itemId: Long): List<PathSegmentModel> {
         val s = store()
         val path = mutableListOf<PathSegmentModel>()
         val seen = mutableSetOf(itemId)
@@ -336,7 +336,7 @@ class WebDemoBackend : DunBlurBackend {
         return path
     }
 
-    override fun resolveSymbolSpans(selfItemId: Long, text: String): List<SymbolSpanModel> {
+    override suspend fun resolveSymbolSpans(selfItemId: Long, text: String): List<SymbolSpanModel> {
         if (text.isBlank()) return emptyList()
         val s = store()
         val symbols = mutableListOf<Pair<String, Long>>()
@@ -381,7 +381,7 @@ class WebDemoBackend : DunBlurBackend {
         return spans.sortedBy { it.startIndex }
     }
 
-    override fun findReferences(targetItemId: Long): List<BacklinkRefModel> {
+    override suspend fun findReferences(targetItemId: Long): List<BacklinkRefModel> {
         val s = store()
         val refs = mutableListOf<BacklinkRefModel>()
         for (item in s.items) {
@@ -401,7 +401,7 @@ class WebDemoBackend : DunBlurBackend {
         return refs
     }
 
-    override fun resolveUnreviewedCheck(itemId: Long, stillImportant: Boolean) {
+    override suspend fun resolveUnreviewedCheck(itemId: Long, stillImportant: Boolean) {
         val item = store().items.find { it.id == itemId } ?: return
         if (stillImportant) {
             item.lifecycleState = LifecycleStateModel.ACTIVE
@@ -413,7 +413,7 @@ class WebDemoBackend : DunBlurBackend {
         }
     }
 
-    override fun resolveRetentionCheck(itemId: Long, choice: RetentionChoiceModel) {
+    override suspend fun resolveRetentionCheck(itemId: Long, choice: RetentionChoiceModel) {
         val item = store().items.find { it.id == itemId } ?: return
         when (choice) {
             RetentionChoiceModel.DELETE -> {
@@ -435,12 +435,12 @@ class WebDemoBackend : DunBlurBackend {
         }
     }
 
-    override fun listRecycleBin(): List<RecycleBinEntryModel> =
+    override suspend fun listRecycleBin(): List<RecycleBinEntryModel> =
         store().items
             .filter { it.lifecycleState == LifecycleStateModel.RECYCLE_BIN }
             .map { RecycleBinEntryModel(it.id, it.title, it.deletedDaysRemaining) }
 
-    override fun restoreFromRecycleBin(itemId: Long) {
+    override suspend fun restoreFromRecycleBin(itemId: Long) {
         store().items.find { it.id == itemId }?.let {
             it.lifecycleState = LifecycleStateModel.ACTIVE
             it.daysUntilExpiry = 60
@@ -448,11 +448,11 @@ class WebDemoBackend : DunBlurBackend {
         }
     }
 
-    override fun emptyRecycleBin() {
+    override suspend fun emptyRecycleBin() {
         store().items.removeAll { it.lifecycleState == LifecycleStateModel.RECYCLE_BIN }
     }
 
-    override fun submitIntake(
+    override suspend fun submitIntake(
         text: String,
         scopedParentId: Long?,
         answers: Map<String, String>,
@@ -517,6 +517,15 @@ class WebDemoBackend : DunBlurBackend {
             )
         )
         return IntakeOutcomeModel.AutoCreated(newId, shortTitle)
+    }
+
+    override suspend fun killBet(itemId: Long, reason: String) {
+        val s = store()
+        val item = s.items.find { it.id == itemId } ?: return
+        val log = "[DEAD_BET] ${item.title} | bet=${item.riskiestBet ?: "n/a"} | killed_because=${reason.trim()}"
+        s.dumps.add(0, DemoDump(id = s.nextId++, content = log, state = TriageState.FYI))
+        item.lifecycleState = LifecycleStateModel.RECYCLE_BIN
+        item.deletedDaysRemaining = 30
     }
 
     private fun isBucketOnDuty(mode: DayMode, bucket: Bucket): Boolean = when (mode) {

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,6 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.LinkAnnotation
@@ -59,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.dunblur.app.DomainLens
 import com.dunblur.app.ItemModel
 import com.dunblur.app.LifecycleStateModel
 import com.dunblur.app.NodeCardState
@@ -87,23 +92,32 @@ fun NodeCardScreen(
     onUpdateAliases: (Long, List<String>) -> Unit,
     onTogglePinToDesk: (Long) -> Unit,
     onResolveRetention: (Long, RetentionChoiceModel) -> Unit,
+    onKillBet: (Long, String) -> Unit,
     onStartFocus: (ItemModel) -> Unit,
 ) {
     val item = cardState.item
     var titleText by remember(item.id) { mutableStateOf(item.title) }
     var noteText by remember(item.id) { mutableStateOf(item.breadcrumb.orEmpty()) }
     var editingNote by remember(item.id) { mutableStateOf(item.breadcrumb.isNullOrBlank()) }
+    val noteFocusRequester = remember { FocusRequester() }
 
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showDecayDialog by remember { mutableStateOf(false) }
     var showAliasesDialog by remember { mutableStateOf(false) }
     var showReparentDialog by remember { mutableStateOf(false) }
+    var showKillBetDialog by remember { mutableStateOf(false) }
 
     // Keep local fields synced when backend updates external fields
     LaunchedEffect(item.id, item.title, item.breadcrumb) {
         if (titleText != item.title) titleText = item.title
         if (!editingNote && noteText != item.breadcrumb.orEmpty()) {
             noteText = item.breadcrumb.orEmpty()
+        }
+    }
+
+    LaunchedEffect(editingNote) {
+        if (editingNote) {
+            noteFocusRequester.requestFocus()
         }
     }
 
@@ -189,7 +203,7 @@ fun NodeCardScreen(
                             )
                             DropdownMenuItem(
                                 text = {
-                                    Text("Aliases & Refs (${cardState.backlinks.size} refs)")
+                                    Text("Linked names & backlinks (${cardState.backlinks.size})")
                                 },
                                 onClick = {
                                     showOverflowMenu = false
@@ -203,6 +217,15 @@ fun NodeCardScreen(
                                     onStartFocus(item)
                                 },
                             )
+                            if (item.domainLens == DomainLens.BET) {
+                                DropdownMenuItem(
+                                    text = { Text("Close experiment…") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showKillBetDialog = true
+                                    },
+                                )
+                            }
                             HorizontalDivider()
                             DropdownMenuItem(
                                 text = {
@@ -258,21 +281,22 @@ fun NodeCardScreen(
                 },
             )
 
-            // Element 2: Clickable Parent Path + quiet ✎ re-parent trigger
+            // Element 2: Clickable Parent Path + clear Move trigger
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.defaultMinSize(minHeight = 36.dp),
                 ) {
                     Text(
                         text = humanLensLabel(item.domainLens),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
                     )
                 }
 
@@ -287,6 +311,7 @@ fun NodeCardScreen(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onNavigateToNode(seg.itemId) },
                     ) {
@@ -296,7 +321,7 @@ fun NodeCardScreen(
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
                         )
                     }
                 }
@@ -304,28 +329,48 @@ fun NodeCardScreen(
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                     modifier = Modifier
+                        .defaultMinSize(minHeight = 36.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { showReparentDialog = true },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Default.Edit,
-                            contentDescription = "Change parent",
+                            contentDescription = "Move under parent",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Move",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
 
+            // Quiet single-line lens context cue (#5)
+            val lensCue = item.workspaceRef?.takeIf { it.isNotBlank() }?.let { "Project: $it" }
+                ?: item.waitingOn?.takeIf { it.isNotBlank() }?.let { "Waiting on: $it" }
+                ?: item.riskiestBet?.takeIf { it.isNotBlank() }?.let { "Key question: $it" }
+            if (lensCue != null) {
+                Text(
+                    text = lensCue,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
             // Element 3: Inline-Editable Note with LSP Auto-Highlighted Links
             if (editingNote) {
+                var hadNoteFocus by remember(item.id, editingNote) { mutableStateOf(false) }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -336,15 +381,19 @@ fun NodeCardScreen(
                         BasicTextField(
                             value = noteText,
                             onValueChange = { noteText = it },
+                            minLines = 3,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .focusRequester(noteFocusRequester)
                                 .padding(16.dp)
                                 .onFocusChanged { fs ->
-                                    if (!fs.isFocused) {
+                                    if (fs.isFocused) {
+                                        hadNoteFocus = true
+                                    } else if (hadNoteFocus) {
                                         onSaveTitleAndNote(item.id, titleText.ifBlank { item.title }, noteText)
                                         if (noteText.isNotBlank()) editingNote = false
                                     }
@@ -634,6 +683,47 @@ fun NodeCardScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showReparentDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showKillBetDialog) {
+        var killReason by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showKillBetDialog = false },
+            title = { Text("Close Experiment") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Why are you closing this experiment? (saved to your log)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = killReason,
+                        onValueChange = { killReason = it },
+                        placeholder = { Text("What we learned / why stopping...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = killReason.trim()
+                        if (clean.isNotEmpty()) {
+                            showKillBetDialog = false
+                            onKillBet(item.id, clean)
+                        }
+                    },
+                    enabled = killReason.isNotBlank(),
+                ) {
+                    Text("Save & Close")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showKillBetDialog = false }) { Text("Cancel") }
             },
         )
     }

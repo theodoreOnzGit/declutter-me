@@ -128,20 +128,20 @@ data class ToastNotification(
 
 interface DunBlurBackend {
     fun todayIsoDate(): String
-    fun openProfile(profile: VaultProfile)
-    fun getDeskSnapshot(date: String): DeskSnapshotModel
-    fun captureRaw(text: String)
-    fun seedSampleDay(date: String)
-    fun setDayMode(date: String, mode: DayMode)
-    fun setEnergy(date: String, energy: EnergyLevel)
-    fun acceptBlock(blockId: Long)
-    fun vetoBlock(date: String, blockId: Long)
-    fun unvetoBlock(blockId: Long) {}
-    fun completeBriefing(date: String)
-    fun saveBreadcrumb(itemId: Long, sentence: String)
-    fun completeItem(itemId: Long)
-    fun restoreItem(itemId: Long) {}
-    fun addQuickItem(
+    suspend fun openProfile(profile: VaultProfile)
+    suspend fun getDeskSnapshot(date: String): DeskSnapshotModel
+    suspend fun captureRaw(text: String)
+    suspend fun seedSampleDay(date: String)
+    suspend fun setDayMode(date: String, mode: DayMode)
+    suspend fun setEnergy(date: String, energy: EnergyLevel)
+    suspend fun acceptBlock(blockId: Long)
+    suspend fun vetoBlock(date: String, blockId: Long)
+    suspend fun unvetoBlock(blockId: Long) {}
+    suspend fun completeBriefing(date: String)
+    suspend fun saveBreadcrumb(itemId: Long, sentence: String)
+    suspend fun completeItem(itemId: Long)
+    suspend fun restoreItem(itemId: Long) {}
+    suspend fun addQuickItem(
         title: String,
         bucket: Bucket,
         lens: DomainLens,
@@ -152,28 +152,29 @@ interface DunBlurBackend {
         waitingOn: String?,
         riskiestBet: String?,
     )
-    fun triageDump(dumpId: Long, state: TriageState, bucket: Bucket?, lens: DomainLens?)
-    fun undoTriageDump(dumpId: Long) {}
+    suspend fun triageDump(dumpId: Long, state: TriageState, bucket: Bucket?, lens: DomainLens?)
+    suspend fun undoTriageDump(dumpId: Long) {}
 
     // Task Set 3: Node Card CRUD, LSP Symbol Table, Decay-by-Default, Recycle Bin & Auto-Create Intake
-    fun onOpenNode(itemId: Long): Boolean = false
-    fun updateItemTitleAndNote(itemId: Long, title: String, note: String) {}
-    fun reparentItem(itemId: Long, newParentId: Long?) {}
-    fun updateItemAliases(itemId: Long, aliases: List<String>) {}
-    fun togglePinToDesk(itemId: Long) {}
-    fun getParentPath(itemId: Long): List<PathSegmentModel> = emptyList()
-    fun resolveSymbolSpans(selfItemId: Long, text: String): List<SymbolSpanModel> = emptyList()
-    fun findReferences(targetItemId: Long): List<BacklinkRefModel> = emptyList()
-    fun resolveUnreviewedCheck(itemId: Long, stillImportant: Boolean) {}
-    fun resolveRetentionCheck(itemId: Long, choice: RetentionChoiceModel) {}
-    fun listRecycleBin(): List<RecycleBinEntryModel> = emptyList()
-    fun restoreFromRecycleBin(itemId: Long) {}
-    fun emptyRecycleBin() {}
-    fun submitIntake(
+    suspend fun onOpenNode(itemId: Long): Boolean = false
+    suspend fun updateItemTitleAndNote(itemId: Long, title: String, note: String) {}
+    suspend fun reparentItem(itemId: Long, newParentId: Long?) {}
+    suspend fun updateItemAliases(itemId: Long, aliases: List<String>) {}
+    suspend fun togglePinToDesk(itemId: Long) {}
+    suspend fun getParentPath(itemId: Long): List<PathSegmentModel> = emptyList()
+    suspend fun resolveSymbolSpans(selfItemId: Long, text: String): List<SymbolSpanModel> = emptyList()
+    suspend fun findReferences(targetItemId: Long): List<BacklinkRefModel> = emptyList()
+    suspend fun resolveUnreviewedCheck(itemId: Long, stillImportant: Boolean) {}
+    suspend fun resolveRetentionCheck(itemId: Long, choice: RetentionChoiceModel) {}
+    suspend fun listRecycleBin(): List<RecycleBinEntryModel> = emptyList()
+    suspend fun restoreFromRecycleBin(itemId: Long) {}
+    suspend fun emptyRecycleBin() {}
+    suspend fun submitIntake(
         text: String,
         scopedParentId: Long?,
         answers: Map<String, String>,
     ): IntakeOutcomeModel = IntakeOutcomeModel.AutoCreated(0L, text)
+    suspend fun killBet(itemId: Long, reason: String) {}
 
     fun close() {}
 }
@@ -207,23 +208,34 @@ class DeskController(
     private val backend: DunBlurBackend,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher,
+    initialThemePreference: ThemePreference = ThemePreference.GRUVBOX_LIGHT,
+    private val onPersistThemePreference: (ThemePreference) -> Unit = {},
+    initialProfile: VaultProfile = VaultProfile.WORK,
+    private val onPersistProfile: (VaultProfile) -> Unit = {},
 ) {
-    private val _state = MutableStateFlow(UiState())
+    private val _state = MutableStateFlow(
+        UiState(
+            profile = initialProfile,
+            themePreference = initialThemePreference,
+        ),
+    )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private val today: String
         get() = backend.todayIsoDate()
 
     init {
-        openProfile(VaultProfile.WORK)
+        openProfile(initialProfile)
     }
 
     fun setThemePreference(pref: ThemePreference) {
         _state.value = _state.value.copy(themePreference = pref)
+        onPersistThemePreference(pref)
     }
 
     fun switchProfile(profile: VaultProfile) {
         if (profile == _state.value.profile && _state.value.snapshot != null) return
+        onPersistProfile(profile)
         openProfile(profile)
     }
 
@@ -386,7 +398,7 @@ class DeskController(
         }
     }
 
-    private fun buildNodeCardState(snap: DeskSnapshotModel, itemId: Long): NodeCardState? {
+    private suspend fun buildNodeCardState(snap: DeskSnapshotModel, itemId: Long): NodeCardState? {
         val item = (snap.topThree + snap.vaultItems).find { it.id == itemId } ?: return null
         val path = backend.getParentPath(itemId)
         val spans = backend.resolveSymbolSpans(itemId, item.breadcrumb.orEmpty())
@@ -416,6 +428,25 @@ class DeskController(
     fun togglePinToDesk(itemId: Long) {
         mutate(toast = ToastNotification("Placement updated")) {
             backend.togglePinToDesk(itemId)
+        }
+    }
+
+    fun killBet(itemId: Long, reason: String) {
+        val clean = reason.trim()
+        if (clean.isEmpty()) return
+        val current = _state.value
+        _state.value = current.copy(
+            focusedItem = if (current.focusedItem?.id == itemId) null else current.focusedItem,
+            activeNodeCard = if (current.activeNodeCard?.item?.id == itemId) null else current.activeNodeCard,
+        )
+        mutate(
+            toast = ToastNotification(
+                message = "Experiment archived",
+                undoLabel = "Undo",
+                onUndo = { restoreFromRecycleBin(itemId) },
+            ),
+        ) {
+            backend.killBet(itemId, clean)
         }
     }
 
@@ -541,7 +572,7 @@ class DeskController(
         backend.close()
     }
 
-    private fun mutate(toast: ToastNotification?, block: () -> Unit) {
+    private fun mutate(toast: ToastNotification?, block: suspend () -> Unit) {
         scope.launch {
             try {
                 val activeId = _state.value.activeNodeCard?.item?.id

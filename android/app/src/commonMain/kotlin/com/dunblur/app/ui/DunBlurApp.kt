@@ -5,32 +5,35 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -43,7 +46,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,7 +66,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -148,8 +149,8 @@ fun DunBlurApp(
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 460.dp),
+                    .widthIn(max = 460.dp)
+                    .fillMaxSize(),
             ) {
                 val focused = ui.focusedItem
                 val activeCard = ui.activeNodeCard
@@ -160,6 +161,7 @@ fun DunBlurApp(
                     FocusModeScreen(
                         item = focused,
                         onQuickCapture = { showQuickCapture = true },
+                        onKillBet = { id, reason -> controller.killBet(id, reason) },
                         onExitWithBreadcrumb = { sentence, markDone ->
                             controller.exitFocusWithBreadcrumb(focused.id, sentence, markDone)
                         },
@@ -181,6 +183,7 @@ fun DunBlurApp(
                         onUpdateAliases = { id, aliases -> controller.updateNodeAliases(id, aliases) },
                         onTogglePinToDesk = { controller.togglePinToDesk(it) },
                         onResolveRetention = { id, choice -> controller.resolveRetention(id, choice) },
+                        onKillBet = { id, reason -> controller.killBet(id, reason) },
                         onStartFocus = { controller.enterFocus(it) },
                     )
                 } else {
@@ -485,143 +488,157 @@ private fun RightSlideOutDrawer(
                     .fillMaxHeight()
                     .fillMaxWidth(0.90f),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    // 1. Pinned Top Collapse Bar
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val mapHeight = (maxHeight - 250.dp).coerceAtLeast(240.dp)
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onDismiss),
+                            .statusBarsPadding()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
+                        // 1. Pinned Top Collapse Bar
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onDismiss),
                         ) {
-                            Text(
-                                text = "Project Map",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "Hide menu »",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Project Map",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "Close",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                         }
-                    }
 
-                    // 2. Project Map (primary viewport area of drawer)
-                    ProjectMapSection(
-                        profile = currentProfile,
-                        snapshot = snapshot,
-                        onOpenItem = onOpenItem,
-                        onLaunchIntake = onLaunchIntake,
-                        onOpenDecayReview = onOpenDecayReview,
-                        modifier = Modifier.weight(1f),
-                    )
+                        // 2. Project Map (primary viewport area of drawer, never crushed when Settings opens)
+                        ProjectMapSection(
+                            profile = currentProfile,
+                            snapshot = snapshot,
+                            onOpenItem = onOpenItem,
+                            onLaunchIntake = onLaunchIntake,
+                            onOpenDecayReview = onOpenDecayReview,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(mapHeight),
+                        )
 
-                    // 3. Compact Secondary Actions
-                    OutlinedTextField(
-                        value = captureText,
-                        onValueChange = { captureText = it },
-                        placeholder = { Text("Quick capture to vault...") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                if (captureText.isNotBlank()) {
-                                    onQuickCapture(captureText)
-                                    captureText = ""
-                                }
-                            },
-                        ),
-                        trailingIcon = {
-                            if (captureText.isNotBlank()) {
-                                TextButton(
-                                    onClick = {
+                        // 3. Compact Secondary Actions
+                        OutlinedTextField(
+                            value = captureText,
+                            onValueChange = { captureText = it },
+                            placeholder = { Text("Quick capture to vault...") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    if (captureText.isNotBlank()) {
                                         onQuickCapture(captureText)
                                         captureText = ""
-                                    },
-                                ) {
-                                    Text("Save")
+                                    }
+                                },
+                            ),
+                            trailingIcon = {
+                                if (captureText.isNotBlank()) {
+                                    TextButton(
+                                        onClick = {
+                                            onQuickCapture(captureText)
+                                            captureText = ""
+                                        },
+                                    ) {
+                                        Text("Save")
+                                    }
                                 }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (currentScreen != Screen.DESK) {
-                            OutlinedButton(
-                                onClick = { onSelectScreen(Screen.DESK) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Desk")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { onSelectScreen(Screen.TIMELINE) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Timeline")
-                        }
-                        OutlinedButton(
-                            onClick = { onSelectScreen(Screen.VAULT) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Vault")
-                        }
-                    }
-
-                    if (snapshot.pendingDecisions.isNotEmpty()) {
-                        Button(
-                            onClick = onOpenDecisions,
+                            },
                             modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Review ${snapshot.pendingDecisions.size} Quick Notes")
-                        }
-                    }
+                        )
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-
-                    // 4. Quiet Collapsed Settings Footer
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { settingsExpanded = !settingsExpanded }
-                                .padding(vertical = 6.dp, horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "Settings",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = if (settingsExpanded) "▴" else "${currentProfile.label} · ${currentTheme.label} ▾",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                            )
+                            if (currentScreen != Screen.DESK) {
+                                OutlinedButton(
+                                    onClick = { onSelectScreen(Screen.DESK) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp),
+                                ) {
+                                    Text("Desk")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { onSelectScreen(Screen.TIMELINE) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
+                            ) {
+                                Text("Timeline")
+                            }
+                            OutlinedButton(
+                                onClick = { onSelectScreen(Screen.VAULT) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp),
+                            ) {
+                                Text("Vault")
+                            }
                         }
+
+                        if (snapshot.pendingDecisions.isNotEmpty()) {
+                            Button(
+                                onClick = onOpenDecisions,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp),
+                            ) {
+                                Text("Review ${snapshot.pendingDecisions.size} Quick Notes")
+                            }
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+
+                        // 4. Quiet Collapsed Settings Footer
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { settingsExpanded = !settingsExpanded }
+                                    .padding(vertical = 8.dp, horizontal = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Settings",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = if (settingsExpanded) "Hide" else "${currentProfile.label} · ${currentTheme.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                )
+                            }
 
                         if (settingsExpanded) {
                             Row(
@@ -703,6 +720,7 @@ private fun RightSlideOutDrawer(
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
@@ -722,57 +740,49 @@ private fun DeskGridScreen(
     val slot2 = active.getOrNull(1)
     val slot3 = active.getOrNull(2)
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
+        val tileSize = minOf((maxWidth - 12.dp) / 2f, (maxHeight - 12.dp) / 2f).coerceAtLeast(132.dp)
         Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth(),
             ) {
                 DeskSlot(
                     item = slot1,
                     onFocus = onFocusItem,
                     onEmptyTap = onEmptySlotTap,
-                    modifier = Modifier
-                        .weight(1f)
-                        .aspectRatio(1f),
+                    modifier = Modifier.size(tileSize),
                 )
                 DeskSlot(
                     item = slot2,
                     onFocus = onFocusItem,
                     onEmptyTap = onEmptySlotTap,
-                    modifier = Modifier
-                        .weight(1f)
-                        .aspectRatio(1f),
+                    modifier = Modifier.size(tileSize),
                 )
             }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth(),
             ) {
                 DeskSlot(
                     item = slot3,
                     onFocus = onFocusItem,
                     onEmptyTap = onEmptySlotTap,
-                    modifier = Modifier
-                        .weight(1f)
-                        .aspectRatio(1f),
+                    modifier = Modifier.size(tileSize),
                 )
                 VaultSquareTile(
                     vaultItems = snapshot.vaultItems,
                     vaultCount = snapshot.vaultCount,
                     totalRawDumps = snapshot.totalRawDumps,
                     onClick = onOpenVault,
-                    modifier = Modifier
-                        .weight(1f)
-                        .aspectRatio(1f),
+                    modifier = Modifier.size(tileSize),
                 )
             }
         }
@@ -806,44 +816,39 @@ private fun ActiveFocusSquare(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val contrastAlpha = item.freshness.coerceIn(0.42f, 1.0f)
+    val contrastAlpha = item.freshness.coerceIn(0.50f, 1.0f)
     Card(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
         modifier = modifier.alpha(contrastAlpha),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-            ) {
-                Text(
-                    text = "${humanLensLabel(item.domainLens)} · ${item.estMinutes} min",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                )
-            }
+            Text(
+                text = "${humanLensLabel(item.domainLens)} · ${item.estMinutes} min",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
 
             Text(
                 text = item.title,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
+
+            Spacer(Modifier.weight(1f))
 
             val breadcrumb = item.breadcrumb?.takeIf { it.isNotBlank() }
             if (breadcrumb != null) {
@@ -855,8 +860,6 @@ private fun ActiveFocusSquare(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-            } else {
-                Spacer(Modifier.height(4.dp))
             }
         }
     }
@@ -885,9 +888,9 @@ private fun EmptySquarePlaceholder(
             )
         }
         Text(
-            text = "Open slot",
+            text = "+ Open slot",
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
         )
     }
 }
@@ -923,7 +926,7 @@ private fun VaultSquareTile(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (preview.isEmpty()) {
                         Text(
-                            text = "○ Quiet vault",
+                            text = "Quiet vault",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                             maxLines = 1,
@@ -932,7 +935,7 @@ private fun VaultSquareTile(
                     } else {
                         preview.forEach { item ->
                             Text(
-                                text = "○ ${item.title}",
+                                text = "· ${item.title}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                 maxLines = 1,
@@ -1172,10 +1175,9 @@ private fun VaultItemRow(item: ItemModel, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(item.freshness.coerceIn(0.45f, 0.9f))
+            .alpha(item.freshness.coerceIn(0.50f, 0.92f))
             .clickable(onClick = onClick),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1206,11 +1208,13 @@ private fun VaultItemRow(item: ItemModel, onClick: () -> Unit) {
 private fun FocusModeScreen(
     item: ItemModel,
     onQuickCapture: () -> Unit,
+    onKillBet: (Long, String) -> Unit,
     onExitWithBreadcrumb: (String, Boolean) -> Unit,
 ) {
     var elapsedSeconds by remember(item.id) { mutableLongStateOf(0L) }
     var showExitGate by remember { mutableStateOf(false) }
     var exitAsDone by remember { mutableStateOf(false) }
+    var showKillBetDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(item.id) {
         while (true) {
@@ -1303,9 +1307,19 @@ private fun FocusModeScreen(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (item.domainLens == DomainLens.BET) {
+                    TextButton(
+                        onClick = { showKillBetDialog = true },
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Text("Close experiment…")
+                    }
+                }
                 OutlinedButton(
                     onClick = onQuickCapture,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
                 ) {
                     Text("Jot down a stray thought")
                 }
@@ -1318,7 +1332,9 @@ private fun FocusModeScreen(
                             exitAsDone = false
                             showExitGate = true
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp),
                     ) {
                         Text("Pause")
                     }
@@ -1327,7 +1343,9 @@ private fun FocusModeScreen(
                             exitAsDone = true
                             showExitGate = true
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp),
                     ) {
                         Text("Done")
                     }
@@ -1342,13 +1360,19 @@ private fun FocusModeScreen(
             onDismissRequest = { showExitGate = false },
             title = { Text("Leave a Quick Note for Next Time") },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item.workspaceRef?.takeIf { it.isNotBlank() }?.let { repo ->
+                        Text(
+                            text = "Handoff · $repo",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     Text(
                         text = "Where is your head at right now? (1 sentence for future you)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = sentence,
                         onValueChange = { sentence = it },
@@ -1371,6 +1395,49 @@ private fun FocusModeScreen(
             dismissButton = {
                 TextButton(onClick = { showExitGate = false }) {
                     Text("Stay")
+                }
+            },
+        )
+    }
+
+    if (showKillBetDialog) {
+        var killReason by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showKillBetDialog = false },
+            title = { Text("Close Experiment") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Why are you closing this experiment? (saved to your log)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = killReason,
+                        onValueChange = { killReason = it },
+                        placeholder = { Text("What we learned / why stopping...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = killReason.trim()
+                        if (clean.isNotEmpty()) {
+                            showKillBetDialog = false
+                            onKillBet(item.id, clean)
+                        }
+                    },
+                    enabled = killReason.isNotBlank(),
+                ) {
+                    Text("Save & Close")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showKillBetDialog = false }) {
+                    Text("Cancel")
                 }
             },
         )
@@ -1519,11 +1586,17 @@ private fun DecisionNeededSheet(
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(top.content, style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Button(
                                 onClick = {
                                     onTriage(top.id, TriageState.ACTION, Bucket.WORK, DomainLens.MAKER)
                                 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
                             ) {
                                 Text("Make Active")
                             }
@@ -1531,6 +1604,9 @@ private fun DecisionNeededSheet(
                                 onClick = {
                                     onTriage(top.id, TriageState.FYI, null, null)
                                 },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
                             ) {
                                 Text("Keep as Note")
                             }
@@ -1552,8 +1628,13 @@ private fun AddItemDialog(
     var title by remember { mutableStateOf("") }
     var lens by remember { mutableStateOf(DomainLens.MAKER) }
     var energy by remember { mutableStateOf(EnergyLevel.STEADY) }
-    var estMinutes by remember { mutableIntStateOf(60) }
     var cue by remember { mutableStateOf("") }
+
+    val defaultMinutes = when (lens) {
+        DomainLens.MAKER -> 120
+        DomainLens.MANAGER -> 30
+        DomainLens.BET -> 60
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1601,7 +1682,7 @@ private fun AddItemDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onAdd(title, defaultBucket, lens, energy, 2, estMinutes, cue) },
+                onClick = { onAdd(title, defaultBucket, lens, energy, 2, defaultMinutes, cue) },
                 enabled = title.isNotBlank(),
             ) {
                 Text("Add")

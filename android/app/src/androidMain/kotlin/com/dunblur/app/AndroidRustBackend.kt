@@ -32,61 +32,61 @@ class AndroidRustBackend(private val filesDirPath: String) : DunBlurBackend {
 
     override fun todayIsoDate(): String = LocalDate.now().toString()
 
-    override fun openProfile(profile: VaultProfile) {
+    override suspend fun openProfile(profile: VaultProfile) {
         engine?.close()
         activeProfile = profile
         val dbPath = File(filesDirPath, profile.dbFileName).absolutePath
         engine = DunBlurEngine.open(dbPath)
     }
 
-    override fun getDeskSnapshot(date: String): DeskSnapshotModel =
+    override suspend fun getDeskSnapshot(date: String): DeskSnapshotModel =
         requireEngine().getDeskSnapshot(date).toModel()
 
-    override fun captureRaw(text: String) {
+    override suspend fun captureRaw(text: String) {
         requireEngine().captureRaw(text)
     }
 
-    override fun seedSampleDay(date: String) {
+    override suspend fun seedSampleDay(date: String) {
         requireEngine().seedSampleDay(date)
     }
 
-    override fun setDayMode(date: String, mode: DayMode) {
+    override suspend fun setDayMode(date: String, mode: DayMode) {
         requireEngine().setDayMode(date, mode.toFfi())
     }
 
-    override fun setEnergy(date: String, energy: EnergyLevel) {
+    override suspend fun setEnergy(date: String, energy: EnergyLevel) {
         requireEngine().setEnergy(date, energy.toFfi())
     }
 
-    override fun acceptBlock(blockId: Long) {
+    override suspend fun acceptBlock(blockId: Long) {
         requireEngine().acceptFluidBlock(blockId)
     }
 
-    override fun vetoBlock(date: String, blockId: Long) {
+    override suspend fun vetoBlock(date: String, blockId: Long) {
         requireEngine().vetoFluidBlock(date, blockId)
     }
 
-    override fun unvetoBlock(blockId: Long) {
+    override suspend fun unvetoBlock(blockId: Long) {
         requireEngine().unvetoFluidBlock(blockId)
     }
 
-    override fun completeBriefing(date: String) {
+    override suspend fun completeBriefing(date: String) {
         requireEngine().completeBriefing(date)
     }
 
-    override fun saveBreadcrumb(itemId: Long, sentence: String) {
+    override suspend fun saveBreadcrumb(itemId: Long, sentence: String) {
         requireEngine().saveBreadcrumb(itemId, sentence)
     }
 
-    override fun completeItem(itemId: Long) {
+    override suspend fun completeItem(itemId: Long) {
         requireEngine().completeItem(itemId)
     }
 
-    override fun restoreItem(itemId: Long) {
+    override suspend fun restoreItem(itemId: Long) {
         requireEngine().setItemStatus(itemId, uniffi.dun_blur_ffi.FfiItemStatus.ACTIVE)
     }
 
-    override fun addQuickItem(
+    override suspend fun addQuickItem(
         title: String,
         bucket: Bucket,
         lens: DomainLens,
@@ -110,7 +110,7 @@ class AndroidRustBackend(private val filesDirPath: String) : DunBlurBackend {
         )
     }
 
-    override fun triageDump(
+    override suspend fun triageDump(
         dumpId: Long,
         state: TriageState,
         bucket: Bucket?,
@@ -119,58 +119,58 @@ class AndroidRustBackend(private val filesDirPath: String) : DunBlurBackend {
         requireEngine().triageRawDump(dumpId, state.toFfi(), bucket?.toFfi(), lens?.toFfi())
     }
 
-    override fun undoTriageDump(dumpId: Long) {
+    override suspend fun undoTriageDump(dumpId: Long) {
         requireEngine().undoTriageRawDump(dumpId)
     }
 
-    override fun onOpenNode(itemId: Long): Boolean =
+    override suspend fun onOpenNode(itemId: Long): Boolean =
         requireEngine().onOpenNode(itemId)
 
-    override fun updateItemTitleAndNote(itemId: Long, title: String, note: String) {
+    override suspend fun updateItemTitleAndNote(itemId: Long, title: String, note: String) {
         requireEngine().updateItemTitleAndNote(itemId, title, note)
     }
 
-    override fun reparentItem(itemId: Long, newParentId: Long?) {
+    override suspend fun reparentItem(itemId: Long, newParentId: Long?) {
         requireEngine().reparentItem(itemId, newParentId)
     }
 
-    override fun updateItemAliases(itemId: Long, aliases: List<String>) {
+    override suspend fun updateItemAliases(itemId: Long, aliases: List<String>) {
         requireEngine().updateItemAliases(itemId, aliases)
     }
 
-    override fun togglePinToDesk(itemId: Long) {
+    override suspend fun togglePinToDesk(itemId: Long) {
         requireEngine().togglePinToDesk(itemId)
     }
 
-    override fun getParentPath(itemId: Long): List<PathSegmentModel> =
+    override suspend fun getParentPath(itemId: Long): List<PathSegmentModel> =
         requireEngine().getParentPath(itemId).map { it.toModel() }
 
-    override fun resolveSymbolSpans(selfItemId: Long, text: String): List<SymbolSpanModel> =
+    override suspend fun resolveSymbolSpans(selfItemId: Long, text: String): List<SymbolSpanModel> =
         requireEngine().resolveSymbolSpans(selfItemId, text).map { it.toModel() }
 
-    override fun findReferences(targetItemId: Long): List<BacklinkRefModel> =
+    override suspend fun findReferences(targetItemId: Long): List<BacklinkRefModel> =
         requireEngine().findReferences(targetItemId).map { it.toModel() }
 
-    override fun resolveUnreviewedCheck(itemId: Long, stillImportant: Boolean) {
+    override suspend fun resolveUnreviewedCheck(itemId: Long, stillImportant: Boolean) {
         requireEngine().resolveUnreviewedCheck(itemId, stillImportant)
     }
 
-    override fun resolveRetentionCheck(itemId: Long, choice: RetentionChoiceModel) {
+    override suspend fun resolveRetentionCheck(itemId: Long, choice: RetentionChoiceModel) {
         requireEngine().resolveRetentionCheck(itemId, choice.toFfi())
     }
 
-    override fun listRecycleBin(): List<RecycleBinEntryModel> =
+    override suspend fun listRecycleBin(): List<RecycleBinEntryModel> =
         requireEngine().listRecycleBin().map { it.toModel() }
 
-    override fun restoreFromRecycleBin(itemId: Long) {
+    override suspend fun restoreFromRecycleBin(itemId: Long) {
         requireEngine().restoreFromRecycleBin(itemId)
     }
 
-    override fun emptyRecycleBin() {
+    override suspend fun emptyRecycleBin() {
         requireEngine().emptyRecycleBin()
     }
 
-    override fun submitIntake(
+    override suspend fun submitIntake(
         text: String,
         scopedParentId: Long?,
         answers: Map<String, String>,
@@ -181,6 +181,10 @@ class AndroidRustBackend(private val filesDirPath: String) : DunBlurBackend {
             vaultProfile = activeProfile.name.lowercase(),
             answers = answers,
         ).toModel()
+
+    override suspend fun killBet(itemId: Long, reason: String) {
+        requireEngine().killBet(itemId, reason)
+    }
 
     override fun close() {
         engine?.close()

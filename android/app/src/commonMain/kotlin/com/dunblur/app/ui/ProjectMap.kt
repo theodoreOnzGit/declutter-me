@@ -42,11 +42,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.dunblur.app.DeskSnapshotModel
 import com.dunblur.app.DomainLens
@@ -182,7 +184,7 @@ fun ProjectMapSection(
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                     Text(
-                        text = "Review →",
+                        text = "Review",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
@@ -219,10 +221,26 @@ fun ProjectMapSection(
                 val heightPx = with(density) { maxHeight.toPx() }
                 val centerX = widthPx / 2f + panOffset.x
                 val centerY = heightPx / 2f + panOffset.y
-                val baseRadius = (minOf(widthPx, heightPx) * 0.28f) * zoom
+                val unzoomedRadius = minOf(widthPx, heightPx) * 0.19f
+                val nodeSepDxPx = with(density) { 100.dp.toPx() }
+                val nodeSepDyPx = with(density) { 52.dp.toPx() }
+                val padXPx = with(density) { 52.dp.toPx() }
+                val padYPx = with(density) { 28.dp.toPx() }
 
-                val placed = remember(centerNode, centerX, centerY, baseRadius) {
-                    layoutRadialTwoRings(centerNode, centerX, centerY, baseRadius)
+                val placed = remember(centerNode, centerX, centerY, unzoomedRadius, zoom, widthPx, heightPx) {
+                    layoutRadialTwoRings(
+                        center = centerNode,
+                        cx = centerX,
+                        cy = centerY,
+                        r1 = unzoomedRadius,
+                        zoom = zoom,
+                        widthPx = widthPx,
+                        heightPx = heightPx,
+                        minDx = nodeSepDxPx,
+                        minDy = nodeSepDyPx,
+                        padX = padXPx,
+                        padY = padYPx,
+                    )
                 }
 
                 val spokeColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
@@ -267,16 +285,20 @@ fun ProjectMapSection(
                         1 -> 104.dp
                         else -> 92.dp
                     }
-                    val halfW = with(density) { (maxNodeWidth / 2).toPx() }
-                    val halfH = with(density) { 18.dp.toPx() }
+                    val fallbackHalfW = with(density) { (maxNodeWidth / 2).toPx() }
+                    val fallbackHalfH = with(density) { 18.dp.toPx() }
+                    var chipSize by remember(p.node.id) { mutableStateOf(IntSize.Zero) }
                     val nodeShape = RoundedCornerShape(if (isCenter) 999.dp else 12.dp)
 
                     Box(
                         modifier = Modifier
+                            .onSizeChanged { chipSize = it }
                             .offset {
+                                val hw = if (chipSize.width > 0) chipSize.width / 2f else fallbackHalfW
+                                val hh = if (chipSize.height > 0) chipSize.height / 2f else fallbackHalfH
                                 IntOffset(
-                                    (p.x - halfW).roundToInt(),
-                                    (p.y - halfH).roundToInt(),
+                                    (p.x - hw).roundToInt(),
+                                    (p.y - hh).roundToInt(),
                                 )
                             }
                             .widthIn(min = 60.dp, max = maxNodeWidth)
@@ -368,7 +390,7 @@ fun ProjectMapSection(
                             },
                     ) {
                         Text(
-                            text = if (focusedClusterId != null) "← Back to Root" else "Reset view",
+                            text = if (focusedClusterId != null) "Back to Root" else "Reset view",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -476,35 +498,137 @@ private fun layoutRadialTwoRings(
     cx: Float,
     cy: Float,
     r1: Float,
+    zoom: Float,
+    widthPx: Float,
+    heightPx: Float,
+    minDx: Float,
+    minDy: Float,
+    padX: Float,
+    padY: Float,
 ): List<PlacedNode> {
-    val out = mutableListOf<PlacedNode>()
-    out.add(PlacedNode(center, cx, cy, null, null, ring = 0))
+    class LayoutPoint(
+        val node: MapNode,
+        var x: Float,
+        var y: Float,
+        val parentIdx: Int?,
+        val ring: Int,
+        val halfW: Float,
+        val halfH: Float,
+    )
+
+    val points = mutableListOf<LayoutPoint>()
+    points.add(LayoutPoint(center, cx, cy, null, ring = 0, halfW = minDx * 0.45f, halfH = minDy * 0.38f))
 
     val ring1 = center.children
-    if (ring1.isEmpty()) return out
+    if (ring1.isEmpty()) {
+        return points.map { PlacedNode(it.node, it.x, it.y, null, null, it.ring) }
+    }
 
     val angleStep = (2.0 * PI) / ring1.size.toDouble()
-    val r2 = r1 * 0.78f
+    val scaledR1 = r1 * zoom
+    val scaledR2 = (r1 * 1.05f) * zoom
 
     ring1.forEachIndexed { idx, child ->
         val angle = -PI / 2.0 + idx * angleStep
-        val x1 = cx + (cos(angle) * r1).toFloat()
-        val y1 = cy + (sin(angle) * r1).toFloat()
-        out.add(PlacedNode(child, x1, y1, cx, cy, ring = 1))
+        val x1 = cx + (cos(angle) * scaledR1).toFloat()
+        val y1 = cy + (sin(angle) * scaledR1).toFloat()
+        val ring1Idx = points.size
+        points.add(
+            LayoutPoint(
+                node = child,
+                x = x1,
+                y = y1,
+                parentIdx = 0,
+                ring = 1,
+                halfW = minDx * 0.44f,
+                halfH = minDy * 0.38f,
+            ),
+        )
 
         val subnodes = child.children.take(3)
         if (subnodes.isNotEmpty()) {
-            val spread = 0.65
+            val spread = 1.05
             val startSub = angle - spread * (subnodes.size - 1) / 2.0
             subnodes.forEachIndexed { sIdx, sub ->
                 val subAngle = startSub + sIdx * spread
-                val x2 = x1 + (cos(subAngle) * r2).toFloat()
-                val y2 = y1 + (sin(subAngle) * r2).toFloat()
-                out.add(PlacedNode(sub, x2, y2, x1, y1, ring = 2))
+                val x2 = x1 + (cos(subAngle) * scaledR2).toFloat()
+                val y2 = y1 + (sin(subAngle) * scaledR2).toFloat()
+                points.add(
+                    LayoutPoint(
+                        node = sub,
+                        x = x2,
+                        y = y2,
+                        parentIdx = ring1Idx,
+                        ring = 2,
+                        halfW = minDx * 0.50f,
+                        halfH = minDy * 0.50f,
+                    ),
+                )
             }
         }
     }
-    return out
+
+    val halfCanvasW = (widthPx / 2f) * zoom.coerceAtLeast(1f) - padX
+    val halfCanvasH = (heightPx / 2f) * zoom.coerceAtLeast(1f) - padY
+
+    repeat(16) {
+        for (i in 0 until points.size - 1) {
+            for (j in i + 1 until points.size) {
+                val a = points[i]
+                val b = points[j]
+                val dx = b.x - a.x
+                val dy = b.y - a.y
+                val overlapX = (a.halfW + b.halfW) - abs(dx)
+                val overlapY = (a.halfH + b.halfH) - abs(dy)
+                if (overlapX > 0f && overlapY > 0f) {
+                    val weightA = when {
+                        a.ring == 0 -> 0f
+                        a.ring < b.ring -> 0.25f
+                        else -> 0.5f
+                    }
+                    val weightB = 1f - weightA
+                    if (overlapY <= overlapX) {
+                        val dirY = when {
+                            abs(dy) > 0.5f -> if (dy > 0f) 1f else -1f
+                            b.ring > a.ring -> if (b.y >= cy) 1f else -1f
+                            else -> 1f
+                        }
+                        val shift = overlapY + 1f
+                        a.y -= shift * weightA * dirY
+                        b.y += shift * weightB * dirY
+                    } else {
+                        val dirX = when {
+                            abs(dx) > 0.5f -> if (dx > 0f) 1f else -1f
+                            b.ring > a.ring -> if (b.x >= cx) 1f else -1f
+                            else -> 1f
+                        }
+                        val shift = overlapX + 1f
+                        a.x -= shift * weightA * dirX
+                        b.x += shift * weightB * dirX
+                    }
+                }
+            }
+        }
+
+        for (p in points) {
+            if (p.ring > 0) {
+                if (halfCanvasW > 0f) p.x = p.x.coerceIn(cx - halfCanvasW, cx + halfCanvasW)
+                if (halfCanvasH > 0f) p.y = p.y.coerceIn(cy - halfCanvasH, cy + halfCanvasH)
+            }
+        }
+    }
+
+    return points.map { p ->
+        val parent = p.parentIdx?.let { points[it] }
+        PlacedNode(
+            node = p.node,
+            x = p.x,
+            y = p.y,
+            parentX = parent?.x,
+            parentY = parent?.y,
+            ring = p.ring,
+        )
+    }
 }
 
 private fun runFuzzySearch(

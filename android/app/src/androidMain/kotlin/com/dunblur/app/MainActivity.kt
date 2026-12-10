@@ -18,14 +18,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("dunblur_prefs", MODE_PRIVATE)
+        val savedTheme = runCatching {
+            prefs.getString("theme", null)?.let { ThemePreference.valueOf(it) }
+        }.getOrNull() ?: ThemePreference.GRUVBOX_LIGHT
+        val savedProfile = runCatching {
+            prefs.getString("profile", null)?.let { VaultProfile.valueOf(it) }
+        }.getOrNull() ?: VaultProfile.WORK
+
+        val initialBarStyle = if (savedTheme == ThemePreference.GRUVBOX_DARK) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            statusBarStyle = initialBarStyle,
+            navigationBarStyle = initialBarStyle,
         )
         controller = DeskController(
             backend = AndroidRustBackend(filesDir.absolutePath),
             scope = appScope,
             ioDispatcher = Dispatchers.IO,
+            initialThemePreference = savedTheme,
+            onPersistThemePreference = { pref ->
+                prefs.edit().putString("theme", pref.name).apply()
+            },
+            initialProfile = savedProfile,
+            onPersistProfile = { profile ->
+                prefs.edit().putString("profile", profile.name).apply()
+            },
         )
         setContent {
             DunBlurApp(

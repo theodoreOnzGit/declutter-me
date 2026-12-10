@@ -3,20 +3,45 @@
 
 import init, { WasmEngine } from "../pkg/dun_blur_wasm.js";
 
-let engine = null;
+const engines = new Map();
+let activeProfile = "work";
+let initialized = false;
 
-async function ensureReady() {
-  if (!engine) {
+async function ensureInit() {
+  if (!initialized) {
     await init();
-    engine = new WasmEngine();
+    initialized = true;
   }
-  return engine;
+}
+
+async function openProfileEngine(profile) {
+  await ensureInit();
+  const key = (profile || "work").toLowerCase();
+  if (!engines.has(key)) {
+    const instance = await WasmEngine.open(key);
+    engines.set(key, instance);
+  }
+  activeProfile = key;
+  return engines.get(key);
 }
 
 self.onmessage = async (event) => {
   const { id, method, args = [] } = event.data || {};
   try {
-    const core = await ensureReady();
+    if (method === "openProfile") {
+      await openProfileEngine(args[0] || "work");
+      self.postMessage({ id, ok: true, result: "null" });
+      return;
+    }
+
+    const core = await openProfileEngine(activeProfile);
+    if (method === "dispatchJson") {
+      const [rpcMethod, argsJson = "{}"] = args;
+      const result = await core.dispatchJson(rpcMethod, argsJson);
+      self.postMessage({ id, ok: true, result });
+      return;
+    }
+
     if (typeof core[method] !== "function") {
       throw new Error(`Unknown dun-blur-wasm method: ${method}`);
     }

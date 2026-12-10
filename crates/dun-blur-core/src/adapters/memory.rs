@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{CoreError, Result};
 use crate::model::{
     BlockState, DayMode, EnergyLevel, FluidBlock, HardAnchor, ItemStatus, LifecycleState,
@@ -8,22 +10,23 @@ use crate::model::{
 };
 use crate::ports::Storage;
 
-#[derive(Default)]
-struct State {
-    next_dump_id: i64,
-    next_item_id: i64,
-    next_block_id: i64,
-    raw_dumps: Vec<RawDump>,
-    items: Vec<StoredItem>,
-    daily_states: HashMap<String, (DayMode, EnergyLevel, bool)>,
-    hard_anchors: HashMap<String, HardAnchor>,
-    fluid_blocks: Vec<FluidBlock>,
+/// Serializable snapshot of `InMemoryStorage` used for Web IndexedDB persistence (`dun-blur-wasm`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MemorySnapshot {
+    pub next_dump_id: i64,
+    pub next_item_id: i64,
+    pub next_block_id: i64,
+    pub raw_dumps: Vec<RawDump>,
+    pub items: Vec<StoredItem>,
+    pub daily_states: HashMap<String, (DayMode, EnergyLevel, bool)>,
+    pub hard_anchors: HashMap<String, HardAnchor>,
+    pub fluid_blocks: Vec<FluidBlock>,
 }
 
-/// Platform-agnostic in-memory `Storage` adapter for unit tests, CLI mocks, and Wasm prototyping.
+/// Platform-agnostic in-memory `Storage` adapter for unit tests, CLI mocks, and Wasm persistence.
 #[derive(Default)]
 pub struct InMemoryStorage {
-    state: Mutex<State>,
+    state: Mutex<MemorySnapshot>,
 }
 
 impl InMemoryStorage {
@@ -31,7 +34,16 @@ impl InMemoryStorage {
         Self::default()
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, State>> {
+    pub fn export_snapshot(&self) -> Result<MemorySnapshot> {
+        Ok(self.lock()?.clone())
+    }
+
+    pub fn load_snapshot(&self, snapshot: MemorySnapshot) -> Result<()> {
+        *self.lock()? = snapshot;
+        Ok(())
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, MemorySnapshot>> {
         self.state
             .lock()
             .map_err(|_| CoreError::Storage("in-memory storage lock poisoned".into()))

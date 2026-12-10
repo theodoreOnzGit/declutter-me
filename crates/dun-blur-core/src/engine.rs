@@ -1228,7 +1228,11 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
             }
         }
 
-        let mut remaining_gaps = compute_open_gaps(9 * 60, 18 * 60, &mut busy_intervals);
+        let mut remaining_gaps: Vec<(i32, i32, Option<String>)> =
+            compute_open_gaps(9 * 60, 18 * 60, &mut busy_intervals)
+                .into_iter()
+                .map(|(gs, ge)| (gs, ge, None))
+                .collect();
 
         let mut candidates: Vec<Item> = self
             .load_items_with_freshness(mode)
@@ -1248,12 +1252,60 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
             if drafted >= 3 {
                 break;
             }
-            let duration = item.est_minutes.clamp(20, 180);
-            if let Some(gap_idx) = remaining_gaps
-                .iter()
-                .position(|(gs, ge)| ge - gs >= duration)
-            {
-                let (gs, ge) = remaining_gaps[gap_idx];
+
+            let chosen = match item.domain_lens {
+                DomainLens::Maker => {
+                    let item_repo = item
+                        .workspace_ref
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_ascii_lowercase);
+                    let repo_compatible = |gap_repo: &Option<String>| -> bool {
+                        match gap_repo {
+                            Some(g) => item_repo.as_deref() == Some(g.as_str()),
+                            None => true,
+                        }
+                    };
+                    let maker_dur = item.est_minutes.clamp(120, 180);
+                    if let Some(idx) = remaining_gaps.iter().position(|(gs, ge, gap_repo)| {
+                        ge - gs >= 120 && ge - gs >= maker_dur && repo_compatible(gap_repo)
+                    }) {
+                        Some((idx, maker_dur, item_repo))
+                    } else {
+                        let fallback_dur = item.est_minutes.clamp(20, 180);
+                        remaining_gaps
+                            .iter()
+                            .position(|(gs, ge, gap_repo)| {
+                                ge - gs >= fallback_dur && repo_compatible(gap_repo)
+                            })
+                            .map(|idx| (idx, fallback_dur, item_repo))
+                    }
+                }
+                DomainLens::Manager => {
+                    let dur = item.est_minutes.clamp(20, 180);
+                    // Prefer sub-120m Manager gaps first so admin work never fragments deep Maker blocks.
+                    let idx = remaining_gaps
+                        .iter()
+                        .position(|(gs, ge, _)| ge - gs < 120 && ge - gs >= dur)
+                        .or_else(|| {
+                            remaining_gaps
+                                .iter()
+                                .position(|(gs, ge, _)| ge - gs >= dur)
+                        });
+                    idx.map(|i| (i, dur, None))
+                }
+                DomainLens::Bet => {
+                    let dur = item.est_minutes.clamp(20, 180);
+                    remaining_gaps
+                        .iter()
+                        .position(|(gs, ge, _)| ge - gs >= dur)
+                        .map(|i| (i, dur, None))
+                }
+            };
+
+            if let Some((gap_idx, duration, maker_repo)) = chosen {
+                let (gs, ge, existing_repo) = remaining_gaps[gap_idx].clone();
                 let block_end = gs + duration;
                 let start_str = format_date_minutes(date, gs);
                 let end_str = format_date_minutes(date, block_end);
@@ -1262,7 +1314,8 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
                     .await?;
                 let next_start = block_end + 15;
                 if next_start < ge {
-                    remaining_gaps[gap_idx] = (next_start, ge);
+                    let next_repo = existing_repo.or(maker_repo);
+                    remaining_gaps[gap_idx] = (next_start, ge, next_repo);
                 } else {
                     remaining_gaps.remove(gap_idx);
                 }
@@ -1400,7 +1453,11 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
             item.riskiest_bet.as_deref().unwrap_or("n/a"),
             reason
         );
-        self.storage.insert_raw_dump(&log_line, &now).await?;
+        let dump_id = self.storage.insert_raw_dump(&log_line, &now).await?;
+        // Keep append-only rationale persisted in raw_dumps as FYI so it does not clutter untriaged inbox.
+        self.storage
+            .update_raw_dump_triage(dump_id, TriageState::Fyi, Some(item_id))
+            .await?;
         self.storage
             .update_item_lifecycle(
                 item_id,

@@ -9,7 +9,7 @@ pub mod ports;
 pub mod schema;
 pub mod search;
 
-pub use adapters::InMemoryStorage;
+pub use adapters::{InMemoryStorage, MemorySnapshot};
 #[cfg(feature = "turso-storage")]
 pub use adapters::TursoStorage;
 pub use calendar::{GapKind, TimeGap, find_open_gaps, parse_ics_for_date};
@@ -573,6 +573,207 @@ END:VCALENDAR\r\n";
         let bin = engine.list_recycle_bin().await.unwrap();
         assert_eq!(bin.len(), 1);
         assert_eq!(bin[0].item_id, bet_id);
+        assert!(
+            engine.list_untriaged_dumps().await.unwrap().is_empty(),
+            "dead bet rationale dump must be filed as FYI, not clutter untriaged inbox"
+        );
+    }
+
+    #[cfg(feature = "turso-storage")]
+    #[tokio::test]
+    async fn capture_raw_under_50ms_and_triage_states_on_disk() {
+        let unique = format!(
+            "dun_blur_capture_test_{}_{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let db_path = std::env::temp_dir().join(&unique);
+        let db_str = db_path.to_string_lossy().to_string();
+
+        let engine = TursoEngine::open(&db_str).await.unwrap();
+        let today = "2026-12-09";
+
+        // Warm up WAL/connection once before timing 5 captures
+        let d_warm = engine.capture_raw("Warmup stray thought").await.unwrap();
+        let mut captured_ids = vec![d_warm];
+        for idx in 0..5 {
+            let start = std::time::Instant::now();
+            let id = engine
+                .capture_raw(&format!("Zero-metadata note #{idx}"))
+                .await
+                .unwrap();
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed.as_millis() < 50,
+                "capture_raw #{idx} took {:?} (expected < 50ms)",
+                elapsed
+            );
+            captured_ids.push(id);
+        }
+
+        // Re-open from disk to prove durability + triage state transitions
+        drop(engine);
+        let reopened = TursoEngine::open(&db_str).await.unwrap();
+        let snap1 = reopened.get_desk_snapshot(today).await.unwrap();
+        assert_eq!(snap1.total_raw_dumps, 6);
+        assert_eq!(snap1.pending_decisions.len(), 6);
+
+        // Transition dumps across FYI, DECISION, ACTION, leaving 2 UNTRIAGED (below Decision Needed threshold of 3)
+        reopened
+            .triage_raw_dump(captured_ids[0], TriageState::Fyi, None, None)
+            .await
+            .unwrap();
+        reopened
+            .triage_raw_dump(captured_ids[1], TriageState::Decision, None, None)
+            .await
+            .unwrap();
+        let promoted = reopened
+            .triage_raw_dump(
+                captured_ids[2],
+                TriageState::Action,
+                Some(Bucket::Work),
+                Some(DomainLens::Maker),
+            )
+            .await
+            .unwrap()
+            .expect("ACTION triage must link created item");
+        reopened
+            .triage_raw_dump(captured_ids[3], TriageState::Fyi, None, None)
+            .await
+            .unwrap();
+
+        let d_action = reopened.storage().get_raw_dump(captured_ids[2]).await.unwrap().unwrap();
+        assert_eq!(d_action.triage_state, TriageState::Action);
+        assert_eq!(d_action.linked_item, Some(promoted));
+
+        let d_decision = reopened.storage().get_raw_dump(captured_ids[1]).await.unwrap().unwrap();
+        assert_eq!(d_decision.triage_state, TriageState::Decision);
+
+        let snap2 = reopened.get_desk_snapshot(today).await.unwrap();
+        assert_eq!(snap2.total_raw_dumps, 2);
+        assert!(
+            snap2.pending_decisions.is_empty(),
+            "Decision Needed must stay hidden when < 3 untriaged dumps remain"
+        );
+
+        drop(reopened);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{db_str}-wal"));
+        let _ = std::fs::remove_file(format!("{db_str}-shm"));
+    }
+
+    #[tokio::test]
+    async fn maker_manager_block_protection_and_one_repo_per_maker_gap() {
+        let engine = Engine::with_storage(InMemoryStorage::new());
+        let today = "2026-12-09";
+
+        // Leave 09:00-10:00 (60m Manager gap) and 10:30-14:00 (210m Maker gap)
+        engine
+            .upsert_hard_anchor(
+                "m1",
+                "outlook:work",
+                Bucket::Work,
+                "Morning Sync",
+                "2026-12-09T10:00:00",
+                "2026-12-09T10:30:00",
+            )
+            .await
+            .unwrap();
+        engine
+            .upsert_hard_anchor(
+                "m2",
+                "outlook:work",
+                Bucket::Work,
+                "Afternoon Reviews",
+                "2026-12-09T14:00:00",
+                "2026-12-09T18:00:00",
+            )
+            .await
+            .unwrap();
+        engine
+            .set_energy(today, EnergyLevel::Steady)
+            .await
+            .unwrap();
+
+        let mgr_id = engine
+            .add_item(NewItemInput {
+                title: "Approve vendor invoice".into(),
+                bucket: Bucket::Work,
+                domain_lens: DomainLens::Manager,
+                node_kind: NodeKind::Task,
+                energy_req: EnergyLevel::Steady,
+                importance: 3,
+                pinned: false,
+                waiting_on: None,
+                riskiest_bet: None,
+                breadcrumb: None,
+                workspace_ref: None,
+                due_at: None,
+                est_minutes: 30,
+            })
+            .await
+            .unwrap();
+        let maker_a = engine
+            .add_item(NewItemInput {
+                title: "Core kernel work".into(),
+                bucket: Bucket::Work,
+                domain_lens: DomainLens::Maker,
+                node_kind: NodeKind::Task,
+                energy_req: EnergyLevel::Deep,
+                importance: 3,
+                pinned: false,
+                waiting_on: None,
+                riskiest_bet: None,
+                breadcrumb: None,
+                workspace_ref: Some("repo-a@main".into()),
+                due_at: None,
+                est_minutes: 120,
+            })
+            .await
+            .unwrap();
+        let maker_b = engine
+            .add_item(NewItemInput {
+                title: "Web worker bridge".into(),
+                bucket: Bucket::Work,
+                domain_lens: DomainLens::Maker,
+                node_kind: NodeKind::Task,
+                energy_req: EnergyLevel::Deep,
+                importance: 2,
+                pinned: false,
+                waiting_on: None,
+                riskiest_bet: None,
+                breadcrumb: None,
+                workspace_ref: Some("repo-b@main".into()),
+                due_at: None,
+                est_minutes: 60,
+            })
+            .await
+            .unwrap();
+
+        let snap = engine.get_desk_snapshot(today).await.unwrap();
+        let mgr_block = snap
+            .timeline
+            .iter()
+            .find(|b| b.item_id == Some(mgr_id))
+            .expect("Manager task should be drafted");
+        assert_eq!(mgr_block.start_at, "2026-12-09T09:00:00");
+        assert_eq!(mgr_block.end_at, "2026-12-09T09:30:00");
+
+        let maker_a_block = snap
+            .timeline
+            .iter()
+            .find(|b| b.item_id == Some(maker_a))
+            .expect("First Maker task should get protected block");
+        assert_eq!(maker_a_block.start_at, "2026-12-09T10:30:00");
+        assert_eq!(maker_a_block.end_at, "2026-12-09T12:30:00");
+
+        assert!(
+            !snap.timeline.iter().any(|b| b.item_id == Some(maker_b)),
+            "Second Maker task with a different repo must not share repo-a's Maker gap"
+        );
     }
 
     #[tokio::test]

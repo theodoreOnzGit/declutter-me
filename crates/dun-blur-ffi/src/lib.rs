@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use dun_blur_core::{
-    BacklinkRef, Bucket, ClarificationAnswer, CoreError, DayMode, DecayReviewKind,
+    BacklinkRef, Bucket, ClarificationAnswer, CoreError, DayMode, DeadBetRecord, DecayReviewKind,
     DecayReviewPrompt, DeskSnapshot, DomainLens, EnergyLevel, IntakeBundle, Item, ItemStatus,
     LifecycleState, NewItemInput, NodeKind, PathSegment, RawDump, RecycleBinEntry, RetentionChoice,
     TimelineBlock, TimelineKind, TriageOutcome, TriageState, TursoEngine,
@@ -451,6 +451,27 @@ pub enum FfiIntakeOutcome {
     AutoCreated { item_id: i64, title: String },
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiDeadBetRecord {
+    pub item_id: i64,
+    pub title: String,
+    pub riskiest_bet: Option<String>,
+    pub kill_reason: String,
+    pub killed_at: String,
+}
+
+impl From<DeadBetRecord> for FfiDeadBetRecord {
+    fn from(v: DeadBetRecord) -> Self {
+        Self {
+            item_id: v.item_id,
+            title: v.title,
+            riskiest_bet: v.riskiest_bet,
+            kill_reason: v.kill_reason,
+            killed_at: v.killed_at,
+        }
+    }
+}
+
 fn byte_to_utf16(text: &str, byte: usize) -> u32 {
     let mut b = byte.min(text.len());
     while b > 0 && !text.is_char_boundary(b) {
@@ -827,6 +848,11 @@ impl DunBlurEngine {
         })
     }
 
+    pub fn kill_bet(&self, item_id: i64, reason: String) -> Result<FfiDeadBetRecord, FfiError> {
+        let record = self.rt.block_on(self.engine.kill_bet(item_id, &reason))?;
+        Ok(record.into())
+    }
+
     pub fn seed_sample_day(&self, date: String) -> Result<bool, FfiError> {
         Ok(self.rt.block_on(self.engine.seed_sample_day(&date))?)
     }
@@ -991,5 +1017,26 @@ mod tests {
         let purged = engine.empty_recycle_bin().unwrap();
         assert_eq!(purged, vec![child_id]);
         assert!(engine.list_recycle_bin().unwrap().is_empty());
+        // 9. kill_bet logs rationale as FYI and moves item into Recycle Bin
+        let bet_id = engine
+            .add_quick_item(
+                "Test voice capture".into(),
+                FfiBucket::Passion,
+                FfiDomainLens::Bet,
+                FfiEnergyLevel::Steady,
+                2,
+                45,
+                None,
+                None,
+                Some("Users prefer voice".into()),
+            )
+            .unwrap();
+        let killed = engine
+            .kill_bet(bet_id, "Users felt awkward speaking aloud".into())
+            .unwrap();
+        assert_eq!(killed.item_id, bet_id);
+        assert!(killed.kill_reason.contains("awkward"));
+        assert_eq!(engine.list_recycle_bin().unwrap().len(), 1);
+        engine.empty_recycle_bin().unwrap();
     }
 }

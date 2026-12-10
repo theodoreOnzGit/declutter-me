@@ -40,16 +40,16 @@ private val GruvboxDarkHomeColors = darkColorScheme(
     outline = Color(0xFF665C54),
 )
 
-// Gruvbox Light (warm parchment bg + soft dark ink, subtle blue vs sage Work/Home accent)
+// Gruvbox Light (warm parchment bg + tonal cream cards + soft dark ink, subtle blue vs sage Work/Home accent)
 private val GruvboxLightWorkColors = lightColorScheme(
     primary = Color(0xFF458588),
     onPrimary = Color(0xFFFBF1C7),
     primaryContainer = Color(0xFFD5E1D9),
     onPrimaryContainer = Color(0xFF1D2021),
     secondary = Color(0xFFB57614),
-    secondaryContainer = Color(0xFFEBDBB2),
-    surface = Color(0xFFF9F5D7),
-    surfaceVariant = Color(0xFFF2E5BC),
+    secondaryContainer = Color(0xFFE6D5A9),
+    surface = Color(0xFFF2E5BC),
+    surfaceVariant = Color(0xFFEBDBB2),
     background = Color(0xFFFBF1C7),
     onSurface = Color(0xFF3C3836),
     onSurfaceVariant = Color(0xFF665C54),
@@ -62,9 +62,9 @@ private val GruvboxLightHomeColors = lightColorScheme(
     primaryContainer = Color(0xFFDCE5CF),
     onPrimaryContainer = Color(0xFF1D2021),
     secondary = Color(0xFF79740E),
-    secondaryContainer = Color(0xFFEBDBB2),
-    surface = Color(0xFFF9F5D7),
-    surfaceVariant = Color(0xFFF2E5BC),
+    secondaryContainer = Color(0xFFE6D5A9),
+    surface = Color(0xFFF2E5BC),
+    surfaceVariant = Color(0xFFEBDBB2),
     background = Color(0xFFFBF1C7),
     onSurface = Color(0xFF3C3836),
     onSurfaceVariant = Color(0xFF665C54),

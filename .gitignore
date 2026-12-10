@@ -32,4 +32,6 @@ android/app/build/
 android/local.properties
 android/app/src/androidMain/jniLibs/
 android/app/src/androidMain/kotlin/uniffi/
+crates/dun-blur-wasm/pkg/
+android/app/src/wasmJsMain/resources/wasm/
 

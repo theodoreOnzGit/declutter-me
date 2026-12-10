@@ -31,6 +31,7 @@
 | `jiff` | 0.2.46 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | `js-sys` | 0.3.107 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
 | `serde` | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
 | `serde-wasm-bindgen` | 0.6.5 | MIT | https://github.com/RReverser/serde-wasm-bindgen |
 | `thiserror` | 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | `tokio` | 1.54.1 | MIT | https://github.com/tokio-rs/tokio |
