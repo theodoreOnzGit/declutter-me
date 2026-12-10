@@ -1,6 +1,6 @@
 # Third-Party Open-Source Licenses
 
-This project (`dun-blur` / `declutter-me`) is licensed under **GPL-3.0-or-later** (see [`LICENSE`](LICENSE)) and builds upon the open-source libraries and color palettes listed below.
+`dun-blur` (`declutter-me`) — **Copyright (C) 2026 Victor Ong and Theodore Ong** — is licensed under **AGPL-3.0-or-later** (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)) and builds upon the open-source libraries and color palettes listed below.
 
 > **Maintainers:** Whenever dependencies are added, updated, or removed, regenerate this file with `./scripts/generate-third-party-licenses.sh` and update the Kotlin/Gradle or Web sections below (Hard Rule in [`AGENTS.md`](AGENTS.md)).
 
