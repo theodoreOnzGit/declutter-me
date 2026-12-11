@@ -12,7 +12,9 @@ turso-storage = ["dep:turso"]
 [dependencies]
 aho-corasick.workspace = true
 async-trait.workspace = true
+nucleo-matcher.workspace = true
 serde.workspace = true
+toml.workspace = true
 jiff.workspace = true
 thiserror.workspace = true
 turso = { workspace = true, optional = true }

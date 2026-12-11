@@ -1,0 +1,10 @@
+[package]
+name = "dun-blur-sync-optin"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+dun-blur-core = { path = "../dun-blur-core" }
+dun-blur-repo-git = { path = "../dun-blur-repo-git" }

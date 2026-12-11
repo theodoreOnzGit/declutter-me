@@ -2,12 +2,14 @@ pub mod adapters;
 pub mod calendar;
 pub mod engine;
 pub mod error;
+pub mod graph;
 pub mod intake;
 pub mod lsp;
 pub mod model;
 pub mod ports;
 pub mod schema;
 pub mod search;
+pub mod toml_format;
 
 pub use adapters::{InMemoryStorage, MemorySnapshot};
 #[cfg(feature = "turso-storage")]
@@ -20,6 +22,14 @@ pub use engine::{
     UNREVIEWED_CHECK_DAYS, compute_freshness,
 };
 pub use error::{CoreError, Result};
+pub use graph::{
+    ActionVerb, AddOnAction, ClarificationChip, EMBEDDING_DIM, ExplicitSyncAdapter, GraphBacklink,
+    GraphDecayPrompt, GraphDecayPromptKind, GraphDecaySweep, GraphNode, GraphRepository,
+    GraphRetentionChoice, GraphSymbolIndex, GraphSymbolSpan, InMemoryGraphRepository, LayerOrigin,
+    LifePillar, MatchingConfig, MockTextEmbedder, Placement, ProcessTodoResult, StorageTarget,
+    SyncReport, SyncService, TextEmbedder, TodoGraphEngine, TodoNote, cosine_similarity,
+    l2_normalize, predefined_starter_nodes, strip_action_prefix, update_centroid_ema,
+};
 pub use intake::{
     AttachmentRef, ClarificationAnswer, ClarificationQuestion, IntakeBundle, NodePlacement,
     TriageOutcome,
@@ -36,6 +46,10 @@ pub use ports::{
     NoopLlmEngine, Storage, SystemClock,
 };
 pub use search::{SearchHit, SearchHitKind, fuzzy_score};
+pub use toml_format::{
+    ImportedMindmap, MINDMAP_TOML_SCHEMA_VERSION, MindmapTomlDocument, TomlGraphNode,
+    TomlTodoNote, export_mindmap_toml, import_mindmap_toml,
+};
 
 #[cfg(test)]
 mod tests {
@@ -852,5 +866,268 @@ END:VCALENDAR\r\n";
         assert_eq!(untriaged.len(), 1);
         assert_eq!(untriaged[0].id, dump_id);
         assert_eq!(untriaged[0].triage_state, TriageState::Untriaged);
+    }
+
+    #[test]
+    fn two_tier_graph_decay_and_lsp_index_work() {
+        let mut repo = InMemoryGraphRepository::new(StorageTarget::MobileAppData);
+        assert_eq!(repo.target(), StorageTarget::MobileAppData);
+
+        let starters = predefined_starter_nodes();
+        assert_eq!(starters.len(), 7);
+        assert!(repo.save_user_node(&starters[0]).is_err());
+
+        let t0: i64 = 1_700_000_000;
+        let mut engine = TodoGraphEngine::new(repo, MockTextEmbedder).unwrap();
+
+        let node_a = GraphNode {
+            id: "u-kyoto".into(),
+            title: "Kyoto Trip".into(),
+            note: "Stay near Gion".into(),
+            origin: LayerOrigin::UserDefined,
+            pillar: LifePillar::Holidays,
+            parent_id: Some(LifePillar::Holidays.predefined_id().into()),
+            aliases: vec!["Kansai".into(), "JP".into()], // "JP" (2 chars) must be skipped by LSP
+            child_templates: vec!["Hotels".into()],
+            centroid: None,
+            sample_count: 0,
+            lifecycle: LifecycleState::Unreviewed,
+            placement: Placement::Vault,
+            created_at_epoch_s: t0,
+            approved_at_epoch_s: None,
+            expires_at_epoch_s: None,
+            deleted_at_epoch_s: None,
+            last_touched_epoch_s: t0,
+        };
+        let node_b = GraphNode {
+            id: "u-packing".into(),
+            title: "Packing List".into(),
+            note: "Bring rail pass for Kansai and check JP weather".into(),
+            origin: LayerOrigin::UserDefined,
+            pillar: LifePillar::Holidays,
+            parent_id: Some("u-kyoto".into()),
+            aliases: Vec::new(),
+            child_templates: Vec::new(),
+            centroid: None,
+            sample_count: 0,
+            lifecycle: LifecycleState::Active,
+            placement: Placement::Desk,
+            created_at_epoch_s: t0,
+            approved_at_epoch_s: Some(t0),
+            expires_at_epoch_s: Some(t0 + 60 * graph::SECONDS_PER_DAY),
+            deleted_at_epoch_s: None,
+            last_touched_epoch_s: t0,
+        };
+        engine.repository_mut().save_user_node(&node_a).unwrap();
+        engine.repository_mut().save_user_node(&node_b).unwrap();
+
+        // Stage 4 LSP Symbol Index: matches "Kansai", skips 2-char "JP"
+        let index = engine.build_symbol_index().unwrap();
+        let spans = index.find_spans(Some("u-packing"), &node_b.note);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].target_node_id, "u-kyoto");
+        assert_eq!(spans[0].matched_text, "Kansai");
+        let backlinks = index.find_backlinks("u-kyoto", &engine.repository().list_user_nodes().unwrap());
+        assert_eq!(backlinks.len(), 1);
+        assert_eq!(backlinks[0].source_node_id, "u-packing");
+
+        // 7-day unreviewed check triggers for u-kyoto
+        let sweep_8d = engine.run_decay_sweep(t0 + 8 * graph::SECONDS_PER_DAY).unwrap();
+        assert_eq!(sweep_8d.prompts.len(), 1);
+        assert_eq!(sweep_8d.prompts[0].kind, GraphDecayPromptKind::Unreviewed7d);
+
+        // Passive approval on open transitions u-kyoto -> Active (+60d)
+        assert!(engine.open_node("u-kyoto", t0 + 8 * graph::SECONDS_PER_DAY).unwrap());
+        assert!(!engine.open_node("u-kyoto", t0 + 8 * graph::SECONDS_PER_DAY).unwrap());
+
+        // 60-day retention check triggers for u-packing at day 61 -> Delete -> RecycleBin
+        let sweep_61d = engine.run_decay_sweep(t0 + 61 * graph::SECONDS_PER_DAY).unwrap();
+        assert!(sweep_61d
+            .prompts
+            .iter()
+            .any(|p| p.node_id == "u-packing" && p.kind == GraphDecayPromptKind::Retention60d));
+        engine
+            .resolve_retention("u-packing", GraphRetentionChoice::Delete, t0 + 61 * graph::SECONDS_PER_DAY)
+            .unwrap();
+
+        // 30 days later (day 92) u-packing is hard-purged from RecycleBin
+        let sweep_92d = engine.run_decay_sweep(t0 + 92 * graph::SECONDS_PER_DAY).unwrap();
+        assert_eq!(sweep_92d.purged_node_ids, vec!["u-packing".to_string()]);
+    }
+
+    #[test]
+    fn neuro_symbolic_three_stage_matching_and_ema_work() {
+        assert_eq!(strip_action_prefix("Research Tokyo ramen spots"), "Tokyo ramen spots");
+        assert_eq!(strip_action_prefix("book dentist appointment"), "dentist appointment");
+
+        let t0: i64 = 1_700_000_000;
+        let repo = InMemoryGraphRepository::new(StorageTarget::DesktopLocalRepo);
+        let mut engine = TodoGraphEngine::new(repo, MockTextEmbedder).unwrap();
+
+        // Seed a UserDefined node with alias
+        let seed_node = GraphNode {
+            id: "u-tokyo".into(),
+            title: "Tokyo Trip".into(),
+            note: "Autumn holiday".into(),
+            origin: LayerOrigin::UserDefined,
+            pillar: LifePillar::Holidays,
+            parent_id: Some(LifePillar::Holidays.predefined_id().into()),
+            aliases: vec!["Shinjuku".into()],
+            child_templates: Vec::new(),
+            centroid: None,
+            sample_count: 0,
+            lifecycle: LifecycleState::Active,
+            placement: Placement::Vault,
+            created_at_epoch_s: t0,
+            approved_at_epoch_s: Some(t0),
+            expires_at_epoch_s: Some(t0 + 60 * graph::SECONDS_PER_DAY),
+            deleted_at_epoch_s: None,
+            last_touched_epoch_s: t0,
+        };
+        engine.repository_mut().save_user_node(&seed_node).unwrap();
+
+        // Stage 1: Lexical short-circuit matches "Shinjuku" alias directly -> auto-creates Unreviewed sub-node
+        let lex_res = engine
+            .process_todo(
+                TodoNote {
+                    id: "t-1".into(),
+                    text: "Book Shinjuku hotel".into(),
+                    created_at_epoch_s: t0 + 10,
+                },
+                t0 + 10,
+            )
+            .unwrap();
+        assert!(lex_res.lexical_short_circuit);
+        assert_eq!(lex_res.created_nodes.len(), 1);
+        assert_eq!(lex_res.created_nodes[0].lifecycle, LifecycleState::Unreviewed);
+        assert_eq!(lex_res.created_nodes[0].parent_id.as_deref(), Some("u-tokyo"));
+
+        // Stage 2 + 3: Multi-pillar semantic match (Health + Finance -> CrossLinkPillar)
+        let multi_res = engine
+            .process_todo(
+                TodoNote {
+                    id: "t-2".into(),
+                    text: "Check doctor clinic bill and health insurance budget".into(),
+                    created_at_epoch_s: t0 + 20,
+                },
+                t0 + 20,
+            )
+            .unwrap();
+        assert!(!multi_res.lexical_short_circuit);
+        assert_eq!(multi_res.created_nodes.len(), 1);
+        assert_eq!(multi_res.created_nodes[0].lifecycle, LifecycleState::Unreviewed);
+        assert!(
+            multi_res
+                .actions
+                .iter()
+                .any(|a| matches!(a, AddOnAction::CrossLinkPillar { .. })),
+            "expected multi-pillar CrossLinkPillar action"
+        );
+
+        // Stage 3 Ambiguous input -> surfaces 1-3 MCQ clarification chips without forcing creation
+        let amb_res = engine
+            .process_todo(
+                TodoNote {
+                    id: "t-3".into(),
+                    text: "xqzv blorp".into(),
+                    created_at_epoch_s: t0 + 30,
+                },
+                t0 + 30,
+            )
+            .unwrap();
+        assert!(amb_res.created_nodes.is_empty());
+        assert_eq!(amb_res.clarifications.len(), 1);
+        assert!(!amb_res.clarifications[0].options.is_empty());
+
+        // On-device EMA centroid learning + L2 renormalization
+        let updated1 = engine
+            .approve_or_move_note("u-tokyo", "Flight itinerary for Tokyo holiday", t0 + 40)
+            .unwrap();
+        assert_eq!(updated1.sample_count, 1);
+        let c1 = updated1.centroid.as_ref().unwrap();
+        assert_eq!(c1.len(), EMBEDDING_DIM);
+        let norm1: f32 = c1.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!((norm1 - 1.0).abs() < 1e-4);
+
+        let updated2 = engine
+            .approve_or_move_note("u-tokyo", "Reserve sushi dinner in Tokyo", t0 + 50)
+            .unwrap();
+        assert_eq!(updated2.sample_count, 2);
+        let c2 = updated2.centroid.as_ref().unwrap();
+        let norm2: f32 = c2.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!((norm2 - 1.0).abs() < 1e-4);
+        assert_ne!(c1, c2);
+    }
+
+    #[test]
+    fn toml_mindmap_export_import_is_deterministic_and_clean() {
+        let mut nodes = predefined_starter_nodes(); // Must be filtered out on export!
+        nodes.push(GraphNode {
+            id: "n-2".into(),
+            title: "Zebra Project".into(),
+            note: "Ship v1".into(),
+            origin: LayerOrigin::UserDefined,
+            pillar: LifePillar::Work,
+            parent_id: None,
+            aliases: vec!["z".into(), "zebra".into()],
+            child_templates: Vec::new(),
+            centroid: Some(vec![1.0, 0.0, 0.0]),
+            sample_count: 3,
+            lifecycle: LifecycleState::Active,
+            placement: Placement::Desk,
+            created_at_epoch_s: 200,
+            approved_at_epoch_s: Some(200),
+            expires_at_epoch_s: Some(5_000_000),
+            deleted_at_epoch_s: None,
+            last_touched_epoch_s: 250,
+        });
+        nodes.push(GraphNode {
+            id: "n-1".into(),
+            title: "Alpha Dinner".into(),
+            note: "With parents".into(),
+            origin: LayerOrigin::UserDefined,
+            pillar: LifePillar::Family,
+            parent_id: None,
+            aliases: Vec::new(),
+            child_templates: Vec::new(),
+            centroid: None,
+            sample_count: 0,
+            lifecycle: LifecycleState::Permanent,
+            placement: Placement::Vault,
+            created_at_epoch_s: 100,
+            approved_at_epoch_s: Some(100),
+            expires_at_epoch_s: None,
+            deleted_at_epoch_s: None,
+            last_touched_epoch_s: 150,
+        });
+
+        let todos = vec![TodoNote {
+            id: "todo-1".into(),
+            text: "Buy groceries".into(),
+            created_at_epoch_s: 300,
+        }];
+
+        let toml_a = export_mindmap_toml("Personal", &nodes, &todos).unwrap();
+        let mut reversed = nodes.clone();
+        reversed.reverse();
+        let toml_b = export_mindmap_toml("Personal", &reversed, &todos).unwrap();
+
+        // Deterministic output regardless of input order
+        assert_eq!(toml_a, toml_b);
+        assert!(toml_a.contains("schema_version = 1"));
+        assert!(!toml_a.contains("predefined:"));
+        assert!(!toml_a.contains("centroid"));
+
+        let imported = import_mindmap_toml(&toml_a).unwrap();
+        assert_eq!(imported.vault_name, "Personal");
+        assert_eq!(imported.nodes.len(), 2);
+        assert_eq!(imported.nodes[0].title, "Alpha Dinner");
+        assert_eq!(imported.nodes[1].title, "Zebra Project");
+        assert!(imported.nodes.iter().all(|n| n.origin == LayerOrigin::UserDefined && n.centroid.is_none()));
+        assert_eq!(imported.todos, todos);
+
+        // Reject unsupported schema_version
+        let bad = toml_a.replace("schema_version = 1", "schema_version = 99");
+        assert!(import_mindmap_toml(&bad).is_err());
     }
 }
