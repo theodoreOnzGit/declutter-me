@@ -123,17 +123,38 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        "export-toml" => {
+            let engine = TursoEngine::open(&db_path).await?;
+            let toml = engine.export_mindmap_toml("CLI").await?;
+            if let Some(out_path) = args.get(1) {
+                std::fs::write(out_path, &toml)?;
+                println!("Exported mindmap TOML to {out_path}");
+            } else {
+                print!("{toml}");
+            }
+        }
+        "import-toml" => {
+            let Some(in_path) = args.get(1) else {
+                return Err("usage: dun-blur import-toml <path>".into());
+            };
+            let raw = std::fs::read_to_string(in_path)?;
+            let engine = TursoEngine::open(&db_path).await?;
+            let count = engine.import_mindmap_toml(&raw).await?;
+            println!("Imported {count} mindmap item(s)/note(s) from {in_path} into {db_path}");
+        }
         _ => {
             println!(
                 "dun-blur CLI — fast local runner for dun-blur-core\n\n\
                  Usage: dun-blur [--db <path>] <command>\n\n\
                  Commands:\n  \
-                   add <text>      Capture a raw thought into raw_dumps\n  \
-                   seed            Seed a sample day into an empty vault\n  \
-                   desk            Print Top 3 Desk snapshot\n  \
-                   search <query>  Fuzzy-find across items and notes (top 5)\n  \
-                   intake <text>   Run Auto-Create intake triage\n  \
-                   sweep           Run Decay-by-Default sweep & Recycle Bin purge"
+                   add <text>          Capture a raw thought into raw_dumps\n  \
+                   seed                Seed a sample day into an empty vault\n  \
+                   desk                Print Top 3 Desk snapshot\n  \
+                   search <query>      Fuzzy-find across items and notes (top 5)\n  \
+                   intake <text>       Run Auto-Create intake triage\n  \
+                   sweep               Run Decay-by-Default sweep & Recycle Bin purge\n  \
+                   export-toml [path]  Export mindmap as human-readable TOML\n  \
+                   import-toml <path>  Import mindmap nodes & notes from TOML"
             );
         }
     }

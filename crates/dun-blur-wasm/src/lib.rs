@@ -482,6 +482,18 @@ struct KillBetArg {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ExportTomlArg {
+    vault_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportTomlArg {
+    raw_toml: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ImportIcsArg {
     date: String,
     account_id: String,
@@ -859,6 +871,16 @@ impl WasmEngine {
                 let args: KillBetArg = decode_args(args_json)?;
                 let rec = self.inner.kill_bet(args.item_id, &args.reason).await?;
                 encode_json(&rec)
+            }
+            "exportMindmapToml" => {
+                let args: ExportTomlArg = decode_args(args_json)?;
+                let toml_text = self.inner.export_mindmap_toml(&args.vault_name).await?;
+                encode_json(&toml_text)
+            }
+            "importMindmapToml" => {
+                let args: ImportTomlArg = decode_args(args_json)?;
+                let count = self.inner.import_mindmap_toml(&args.raw_toml).await?;
+                encode_json(&count)
             }
             "importIcsFeed" => {
                 let args: ImportIcsArg = decode_args(args_json)?;

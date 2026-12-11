@@ -1,0 +1,13 @@
+[package]
+name = "dun-blur-embedder-onnx"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+dun-blur-core = { path = "../dun-blur-core" }
+tract-onnx = "0.21"
+
+[dev-dependencies]
+prost = "0.11"

@@ -24,7 +24,7 @@ To preserve existing Android UniFFI, Compose Web/Wasm, CLI, and CI workflows, th
 | `app-core` | `crates/dun-blur-core` | Pure Rust domain, ports (traits), matching, `aho-corasick` LSP index, TOML mindmap format, & decay logic |
 | `adapter-repo-git` | `crates/dun-blur-repo-git` | Implements `GraphRepository` (`DesktopLocalRepo`) using human-readable TOML + derived centroid sidecar |
 | `adapter-sync-optin` | `crates/dun-blur-sync-optin` | Implements `ExplicitSyncAdapter` (manual Git remote / Google / custom endpoint sync) |
-| `adapter-embedder-onnx` | `crates/dun-blur-embedder-onnx` *(planned, #37)* | Implements `TextEmbedder` (`ort` / `tract-onnx` + INT8 MiniLM) |
+| `adapter-embedder-onnx` | `crates/dun-blur-embedder-onnx` | Implements `TextEmbedder` (`tract-onnx` + INT8 MiniLM + pure-Rust WordPiece tokenizer) |
 | `shell-mobile` + `adapter-repo-sqlite` | `crates/dun-blur-ffi` | UniFFI / `cargo-ndk` bindings for Android (Kotlin) & iOS (Swift) + Turso/SQLite storage |
 | `shell-web` + `adapter-repo-web` | `crates/dun-blur-wasm` | Wasm Web Worker + browser IndexedDB storage |
 | `shell-desktop` (CLI) | `crates/dun-blur-cli` | Native terminal runner for local testing & TOML export/import |

@@ -175,6 +175,8 @@ interface DunBlurBackend {
         answers: Map<String, String>,
     ): IntakeOutcomeModel = IntakeOutcomeModel.AutoCreated(0L, text)
     suspend fun killBet(itemId: Long, reason: String) {}
+    suspend fun exportMindmapToml(vaultName: String): String = ""
+    suspend fun importMindmapToml(rawToml: String): Int = 0
 
     fun close() {}
 }
@@ -447,6 +449,33 @@ class DeskController(
             ),
         ) {
             backend.killBet(itemId, clean)
+        }
+    }
+
+    suspend fun exportMindmapToml(): String = withContext(ioDispatcher) {
+        backend.exportMindmapToml(_state.value.profile.label)
+    }
+
+    fun importMindmapToml(rawToml: String) {
+        if (rawToml.isBlank()) return
+        scope.launch {
+            try {
+                val (count, snap, bin) = withContext(ioDispatcher) {
+                    val importedCount = backend.importMindmapToml(rawToml)
+                    Triple(importedCount, backend.getDeskSnapshot(today), backend.listRecycleBin())
+                }
+                _state.value = _state.value.copy(
+                    snapshot = snap,
+                    recycleBin = bin,
+                    toast = ToastNotification(
+                        if (count == 1) "Imported 1 item from TOML" else "Imported $count items from TOML",
+                    ),
+                )
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(
+                    errorMessage = e.message ?: "Failed to import TOML",
+                )
+            }
         }
     }
 

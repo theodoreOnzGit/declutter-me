@@ -7,6 +7,7 @@ members = [
     "crates/dun-blur-wasm",
     "crates/dun-blur-repo-git",
     "crates/dun-blur-sync-optin",
+    "crates/dun-blur-embedder-onnx",
 ]
 
 [workspace.package]

@@ -186,6 +186,12 @@ class AndroidRustBackend(private val filesDirPath: String) : DunBlurBackend {
         requireEngine().killBet(itemId, reason)
     }
 
+    override suspend fun exportMindmapToml(vaultName: String): String =
+        requireEngine().exportMindmapToml(vaultName)
+
+    override suspend fun importMindmapToml(rawToml: String): Int =
+        requireEngine().importMindmapToml(rawToml).toInt()
+
     override fun close() {
         engine?.close()
         engine = null

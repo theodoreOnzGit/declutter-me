@@ -120,6 +120,7 @@ fun DunBlurApp(
     var showAddItemDialog by remember { mutableStateOf(false) }
     var showDecayReviewSheet by remember { mutableStateOf(false) }
     var showRecycleBinSheet by remember { mutableStateOf(false) }
+    var showTomlDialog by remember { mutableStateOf(false) }
     var intakeScope by remember { mutableStateOf<Pair<Long?, String?>?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -313,6 +314,10 @@ fun DunBlurApp(
                                 showDrawer = false
                                 showRecycleBinSheet = true
                             },
+                            onOpenTomlExport = {
+                                showDrawer = false
+                                showTomlDialog = true
+                            },
                             onQuickCapture = { text ->
                                 controller.captureRaw(text)
                                 showDrawer = false
@@ -408,6 +413,18 @@ fun DunBlurApp(
                             onDismiss = { showRecycleBinSheet = false },
                         )
                     }
+
+                    if (showTomlDialog) {
+                        TomlMindmapDialog(
+                            vaultLabel = ui.profile.label,
+                            onLoadToml = { controller.exportMindmapToml() },
+                            onImportToml = { raw ->
+                                controller.importMindmapToml(raw)
+                                showTomlDialog = false
+                            },
+                            onDismiss = { showTomlDialog = false },
+                        )
+                    }
                 }
 
                 if (showQuickCapture) {
@@ -443,6 +460,7 @@ private fun RightSlideOutDrawer(
     onLaunchIntake: (Long?, String?) -> Unit,
     onOpenDecayReview: () -> Unit,
     onOpenRecycleBin: () -> Unit,
+    onOpenTomlExport: () -> Unit,
     onQuickCapture: (String) -> Unit,
     onOpenBriefing: () -> Unit,
     onSelectProfile: (VaultProfile) -> Unit,
@@ -709,6 +727,13 @@ private fun RightSlideOutDrawer(
                                         },
                                     )
                                 }
+                            }
+
+                            OutlinedButton(
+                                onClick = onOpenTomlExport,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Mindmap TOML (Export / Import)")
                             }
 
                             if (snapshot.topThree.isEmpty() && snapshot.vaultItems.isEmpty()) {
@@ -1690,6 +1715,66 @@ private fun AddItemDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun TomlMindmapDialog(
+    vaultLabel: String,
+    onLoadToml: suspend () -> String,
+    onImportToml: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var tomlText by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        tomlText = runCatching { onLoadToml() }.getOrElse { "# Failed to export TOML: ${it.message}" }
+        loading = false
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("$vaultLabel Mindmap (TOML)") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Copy to back up or edit, or paste TOML below to import.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (loading) {
+                    Text(
+                        text = "Exporting...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = tomlText,
+                        onValueChange = { tomlText = it },
+                        minLines = 8,
+                        maxLines = 14,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onImportToml(tomlText) },
+                enabled = !loading && tomlText.isNotBlank(),
+            ) {
+                Text("Import TOML")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
         },
     )
 }

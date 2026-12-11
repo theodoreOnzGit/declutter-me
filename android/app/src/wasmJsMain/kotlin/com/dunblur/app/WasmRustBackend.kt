@@ -446,6 +446,22 @@ class WasmRustBackend : DunBlurBackend {
             decode = {},
         )
     }
+
+    override suspend fun exportMindmapToml(vaultName: String): String =
+        withWorker(
+            method = "exportMindmapToml",
+            argsJson = jsonObject("vaultName" to vaultName),
+            fallbackAction = { fallback.exportMindmapToml(vaultName) },
+            decode = { parseJson(it).asStr().orEmpty() },
+        )
+
+    override suspend fun importMindmapToml(rawToml: String): Int =
+        withWorker(
+            method = "importMindmapToml",
+            argsJson = jsonObject("rawToml" to rawToml),
+            fallbackAction = { fallback.importMindmapToml(rawToml) },
+            decode = { parseJson(it).asInt() ?: 0 },
+        )
 }
 
 private fun parseSnapshot(obj: JsonVal): DeskSnapshotModel = DeskSnapshotModel(

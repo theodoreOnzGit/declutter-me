@@ -856,6 +856,14 @@ impl DunBlurEngine {
     pub fn seed_sample_day(&self, date: String) -> Result<bool, FfiError> {
         Ok(self.rt.block_on(self.engine.seed_sample_day(&date))?)
     }
+
+    pub fn export_mindmap_toml(&self, vault_name: String) -> Result<String, FfiError> {
+        Ok(self.rt.block_on(self.engine.export_mindmap_toml(&vault_name))?)
+    }
+
+    pub fn import_mindmap_toml(&self, raw_toml: String) -> Result<u32, FfiError> {
+        Ok(self.rt.block_on(self.engine.import_mindmap_toml(&raw_toml))?)
+    }
 }
 
 #[cfg(test)]

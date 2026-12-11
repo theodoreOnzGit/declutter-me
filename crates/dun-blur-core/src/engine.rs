@@ -978,6 +978,204 @@ impl<S: Storage, L: LlmEngine, C: Clock> Engine<S, L, C> {
         self.storage.upsert_hard_anchor(&anchor, &now).await
     }
 
+    /// Export all user-generated mindmap items and untriaged raw notes as human-readable TOML (#40).
+    pub async fn export_mindmap_toml(&self, vault_name: &str) -> Result<String> {
+        use crate::graph::{GraphNode, LayerOrigin, LifePillar, Placement, TodoNote};
+
+        let items = self.storage.list_all_items().await?;
+        let dumps = self.storage.list_untriaged_dumps().await?;
+
+        let iso_to_epoch = |s: &str| -> i64 {
+            s.parse::<Timestamp>().map(|t| t.as_second()).unwrap_or(0)
+        };
+
+        let nodes: Vec<GraphNode> = items
+            .into_iter()
+            .map(|stored| {
+                let pillar = match stored.bucket {
+                    Bucket::Work => LifePillar::Work,
+                    Bucket::Family => LifePillar::Family,
+                    Bucket::Friends => LifePillar::Relationships,
+                    Bucket::Passion => LifePillar::Holidays,
+                };
+                GraphNode {
+                    id: format!("item-{}", stored.id),
+                    title: stored.title,
+                    note: stored.breadcrumb.unwrap_or_default(),
+                    origin: LayerOrigin::UserDefined,
+                    pillar,
+                    parent_id: stored.parent_id.map(|pid| format!("item-{pid}")),
+                    aliases: stored.aliases,
+                    child_templates: Vec::new(),
+                    centroid: None,
+                    sample_count: 0,
+                    lifecycle: stored.lifecycle_state,
+                    placement: if stored.pinned {
+                        Placement::Desk
+                    } else {
+                        Placement::Vault
+                    },
+                    created_at_epoch_s: iso_to_epoch(&stored.created_at),
+                    approved_at_epoch_s: stored.approved_at.as_deref().map(iso_to_epoch),
+                    expires_at_epoch_s: stored.expires_at.as_deref().map(iso_to_epoch),
+                    deleted_at_epoch_s: stored.deleted_at.as_deref().map(iso_to_epoch),
+                    last_touched_epoch_s: iso_to_epoch(&stored.last_touched_at),
+                }
+            })
+            .collect();
+
+        let todos: Vec<TodoNote> = dumps
+            .into_iter()
+            .map(|d| TodoNote {
+                id: format!("dump-{}", d.id),
+                text: d.content,
+                created_at_epoch_s: iso_to_epoch(&d.created_at),
+            })
+            .collect();
+
+        crate::toml_format::export_mindmap_toml(vault_name, &nodes, &todos)
+    }
+
+    /// Import user-generated mindmap nodes and raw notes from a human-readable TOML document (#40).
+    /// Skips nodes/notes that already exist by case-insensitive title/content to stay idempotent.
+    pub async fn import_mindmap_toml(&self, raw_toml: &str) -> Result<u32> {
+        use std::collections::{HashMap, HashSet};
+        use crate::graph::{LifePillar, Placement};
+
+        let imported = crate::toml_format::import_mindmap_toml(raw_toml)?;
+        let existing_items = self.storage.list_all_items().await?;
+        let existing_titles: HashSet<String> = existing_items
+            .iter()
+            .map(|i| i.title.trim().to_lowercase())
+            .collect();
+        let existing_dumps: HashSet<String> = self
+            .storage
+            .list_untriaged_dumps()
+            .await?
+            .into_iter()
+            .map(|d| d.content.trim().to_lowercase())
+            .collect();
+
+        let mut ext_to_db_id: HashMap<String, i64> = HashMap::new();
+        let mut pending_parents: Vec<(i64, String)> = Vec::new();
+        let mut imported_count: u32 = 0;
+
+        let epoch_to_iso = |secs: i64| -> String {
+            Timestamp::from_second(secs)
+                .map(|t| t.to_string())
+                .unwrap_or_else(|_| self.now_iso())
+        };
+
+        let now = self.now_iso();
+        for node in &imported.nodes {
+            let clean_title = node.title.trim();
+            if clean_title.is_empty() || existing_titles.contains(&clean_title.to_lowercase()) {
+                continue;
+            }
+            let bucket = match node.pillar {
+                LifePillar::Work | LifePillar::Finance => Bucket::Work,
+                LifePillar::Family | LifePillar::Health | LifePillar::Food => Bucket::Family,
+                LifePillar::Relationships => Bucket::Friends,
+                LifePillar::Holidays => Bucket::Passion,
+            };
+            let input = NewItemInput {
+                title: clean_title.to_string(),
+                bucket,
+                domain_lens: infer_lens_from_text(&clean_title.to_lowercase())
+                    .unwrap_or(DomainLens::Manager),
+                node_kind: NodeKind::Task,
+                energy_req: EnergyLevel::Steady,
+                importance: 2,
+                pinned: node.placement == Placement::Desk,
+                est_minutes: 30,
+                breadcrumb: if node.note.trim().is_empty() {
+                    None
+                } else {
+                    Some(node.note.clone())
+                },
+                workspace_ref: None,
+                waiting_on: None,
+                riskiest_bet: None,
+                due_at: None,
+            };
+
+            let created_iso = if node.created_at_epoch_s > 0 {
+                epoch_to_iso(node.created_at_epoch_s)
+            } else {
+                now.clone()
+            };
+            let approved_iso = node.approved_at_epoch_s.map(epoch_to_iso);
+            let expires_iso = node.expires_at_epoch_s.map(epoch_to_iso);
+
+            let new_id = self
+                .storage
+                .insert_item_with_lifecycle(
+                    &input,
+                    ItemStatus::Active,
+                    node.lifecycle,
+                    &created_iso,
+                    approved_iso.as_deref(),
+                    expires_iso.as_deref(),
+                )
+                .await?;
+
+            if !node.aliases.is_empty() {
+                let _ = self
+                    .storage
+                    .update_item_aliases(new_id, &node.aliases, &now)
+                    .await?;
+            }
+
+            if node.lifecycle == LifecycleState::RecycleBin {
+                let deleted_iso = node
+                    .deleted_at_epoch_s
+                    .map(epoch_to_iso)
+                    .unwrap_or_else(|| now.clone());
+                let touched_iso = if node.last_touched_epoch_s > 0 {
+                    epoch_to_iso(node.last_touched_epoch_s)
+                } else {
+                    now.clone()
+                };
+                self.storage
+                    .update_item_lifecycle(
+                        new_id,
+                        LifecycleState::RecycleBin,
+                        approved_iso.as_deref(),
+                        None,
+                        Some(&deleted_iso),
+                        &touched_iso,
+                    )
+                    .await?;
+            }
+
+            ext_to_db_id.insert(node.id.clone(), new_id);
+            if let Some(pid) = &node.parent_id {
+                pending_parents.push((new_id, pid.clone()));
+            }
+            imported_count += 1;
+        }
+
+        for (child_id, ext_parent) in pending_parents {
+            if let Some(&parent_db_id) = ext_to_db_id.get(&ext_parent) {
+                let _ = self
+                    .storage
+                    .update_item_parent(child_id, Some(parent_db_id), &now)
+                    .await?;
+            }
+        }
+
+        for todo in &imported.todos {
+            let clean = todo.text.trim();
+            if clean.is_empty() || existing_dumps.contains(&clean.to_lowercase()) {
+                continue;
+            }
+            self.capture_raw(clean).await?;
+            imported_count += 1;
+        }
+
+        Ok(imported_count)
+    }
+
     /// Load a realistic sample day (only if the DB has no items yet) so a fresh install can be explored immediately.
     pub async fn seed_sample_day(&self, date: &str) -> Result<bool> {
         if self.storage.count_items().await? > 0 {

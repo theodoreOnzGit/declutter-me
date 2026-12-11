@@ -528,6 +528,23 @@ class WebDemoBackend : DunBlurBackend {
         item.deletedDaysRemaining = 30
     }
 
+    override suspend fun exportMindmapToml(vaultName: String): String {
+        val s = store()
+        val sb = StringBuilder()
+        sb.appendLine("schema_version = 1")
+        sb.appendLine("vault_name = \"${vaultName.replace("\"", "\\\"")}\"")
+        for (item in s.items) {
+            sb.appendLine()
+            sb.appendLine("[[nodes]]")
+            sb.appendLine("id = \"item-${item.id}\"")
+            sb.appendLine("title = \"${item.title.replace("\"", "\\\"")}\"")
+            sb.appendLine("lifecycle = \"${item.lifecycleState.name}\"")
+        }
+        return sb.toString()
+    }
+
+    override suspend fun importMindmapToml(rawToml: String): Int = 0
+
     private fun isBucketOnDuty(mode: DayMode, bucket: Bucket): Boolean = when (mode) {
         DayMode.WORK_DAY -> bucket == Bucket.WORK || bucket == Bucket.PASSION
         DayMode.FAMILY_DAY -> bucket == Bucket.FAMILY || bucket == Bucket.FRIENDS
